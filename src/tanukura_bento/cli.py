@@ -2,19 +2,42 @@
 
 from __future__ import annotations
 
+import threading
+import time
+import webbrowser
+
 import typer
+import uvicorn
 from rich.console import Console
 from rich.table import Table
 
 from tanukura_bento.bus import BentoEventBus
+from tanukura_bento.hub_api import DEFAULT_HUB_PORT, create_hub_app
 from tanukura_bento.manifest import BENTO_PORTS, BENTO_VERSION, get_bento_home
 from tanukura_bento.registry import BentoRegistry
 
 app = typer.Typer(
     name="bento",
-    help=f"Tanukura Bento Suite (v{BENTO_VERSION}) platform CLI — inspect peers, ports, and cross-app events.",
+    help=f"Tanukura Bento Suite (v{BENTO_VERSION}) platform CLI — launch Hub, inspect peers, ports, and cross-app events.",
 )
 console = Console()
+
+
+@app.command()
+def hub(
+    host: str = typer.Option("127.0.0.1", "--host"),
+    port: int = typer.Option(DEFAULT_HUB_PORT, "--port", "-p"),
+    no_browser: bool = typer.Option(False, "--no-browser"),
+) -> None:
+    """Launch the Tanukura Bento Hub web control plane on port 8760 (dogfoods Bento SDK)."""
+    url = f"http://{host}:{port}"
+    console.print(f"[bold cyan]Tanukura Bento Hub[/bold cyan] v{BENTO_VERSION} starting at [link={url}]{url}[/link]")
+    if not no_browser:
+        def _open() -> None:
+            time.sleep(1.0)
+            webbrowser.open(url)
+        threading.Thread(target=_open, daemon=True).start()
+    uvicorn.run(create_hub_app(host=host, port=port, register_bento=True), host=host, port=port, log_level="warning")
 
 
 @app.command()

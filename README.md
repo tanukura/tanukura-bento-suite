@@ -42,8 +42,9 @@ Every tool in the **Tanukura · Bento** suite is designed to stand cleanly on it
 
 - **Zero-Daemon Local Discovery (`BentoRegistry`):** Atomic localhost app registry (`%APPDATA%\tanukura\bento\registry.json`) with live HTTP health probing so apps find each other automatically without Docker, mDNS, or a central broker.
 - **Typed Inter-App RPC (`BentoClient`):** Call any sibling Bento box by `app_id` (e.g. `client.get("model-mapper", "/api/models")` or `client.post("pr-proctor", "/api/toggle", ...)`) with automatic URL resolution.
-- **Durable Local Event Bus (`BentoEventBus`):** SQLite `WAL` shared event log (`events.db`) with glob-pattern subscriptions and best-effort HTTP push (`POST /api/bento/events`) so apps react to each other in real time (`model.verified`, `pr.reviewed`, `cluster.busy`, `benchmark.recorded`).
+- **Durable Local Event Bus (`BentoEventBus`):** SQLite `WAL` shared event log (`events.db`) with glob-pattern subscriptions and best-effort HTTP push (`POST /api/bento/events`) so apps react to each other in real time (`model.verified`, `pr.reviewed`, `cluster.busy`, `benchmark.recorded`, `stream.drift_detected`).
 - **2-Line FastAPI Drop-In (`create_bento_router` &amp; `bento_lifespan`):** Standardizes `/api/bento/manifest`, `/api/bento/peers`, and `/api/bento/events` across every Bento box.
+- **Hosted Control Plane Webapp (`web/` on `:8760` — Dogfooding the SDK):** Runs via `uv run bento hub` to manage the **Weak-Signal Intelligence Radar**, **Zero-to-One V3 Idea Accelerator**, **Institutional Memory (`ADRs`, `Postmortems`, `Anti-Patterns`, `Blueprints`)**, **Cross-Product Risk Register**, **6-Phase Modular Refactor Tracker**, and a live **SDK &amp; Event Bus Dogfood Lab**.
 - **Brand, UX &amp; Engineering Continuity:** Canonical Tanukura `狸` shield ([docs/assets/tanukura-bento-shield.svg](docs/assets/tanukura-bento-shield.svg)), dark-mode CSS tokens ([brand/tokens.css](brand/tokens.css)), port registry, and [standards/APP_CHECKLIST.md](standards/APP_CHECKLIST.md).
 
 > For full platform architecture, Mermaid inter-app communication diagrams, event topic catalogs, and the evolution roadmap to a unified **Bento Hub**, see **[DESIGN.md](DESIGN.md)**.
@@ -67,6 +68,10 @@ Every tool in the **Tanukura · Bento** suite is designed to stand cleanly on it
 ```bash
 uv sync --extra dev
 uv run pytest -v
+
+# Build and launch the hosted Tanukura Bento Hub Control Plane (http://127.0.0.1:8760)
+cd web && bun install && bun run build && cd ..
+uv run bento hub
 
 # Inspect running Bento boxes, reserved ports, and cross-app events
 uv run bento status

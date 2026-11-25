@@ -104,3 +104,51 @@ def test_fastapi_bento_router_and_client_resolution(tmp_path: Path) -> None:
 
     rpc = BentoClient(registry=reg)
     assert rpc.resolve_url("pr-proctor") == "http://127.0.0.1:8765"
+
+
+def test_bento_hub_dogfood_signals_ideas_and_governance(tmp_path: Path) -> None:
+    from tanukura_bento.governance import BentoHubStore
+    from tanukura_bento.hub_api import create_hub_app
+
+    store = BentoHubStore(db_path=tmp_path / "hub.db")
+    reg = BentoRegistry(registry_path=tmp_path / "registry.json")
+    bus = BentoEventBus(db_path=tmp_path / "events.db", registry=reg)
+    app = create_hub_app(store=store, registry=reg, event_bus=bus, register_bento=False)
+    client = TestClient(app)
+
+    # Dogfooded /api/bento/manifest endpoint on Hub itself
+    man = client.get("/api/bento/manifest").json()
+    assert man["app_id"] == "bento-hub"
+    assert man["port"] == BENTO_PORTS["bento-hub"]
+    assert man["tier"] == "tier1_kernel"
+
+    ov = client.get("/api/hub/overview").json()
+    assert len(ov["products"]) == 4
+    assert len(ov["knowledge"]) >= 5
+
+    # Create high-leverage signal (>=8 auto-flags spike_ready) & promote to compiled V3 idea
+    sig = client.post(
+        "/api/hub/signals",
+        json={
+            "title": "MCP Native Tool Streaming",
+            "category": "protocol_standard",
+            "summary": "Streaming partial tool arguments cuts agent latency in half.",
+            "domain_leverage": 5,
+            "market_blindspot": 4,
+            "target_port": "AgentToolPort",
+        },
+    ).json()
+    assert sig["combined_score"] == 9
+    assert sig["status"] == "spike_ready"
+
+    promoted = client.post(f"/api/hub/signals/{sig['id']}/promote-idea").json()
+    assert promoted["signal"]["status"] == "promoted"
+    assert promoted["idea"]["stage"] == "compiled_v3"
+    assert "PM-001" in promoted["idea"]["compiled_prompt"]
+    assert "RISK-001" in promoted["idea"]["compiled_prompt"]
+
+    # Verify BentoEventBus recorded signal.scored & idea.compiled automatically
+    evts = client.get("/api/hub/events").json()["events"]
+    topics = {e["topic"] for e in evts}
+    assert "signal.scored" in topics
+    assert "idea.compiled" in topics

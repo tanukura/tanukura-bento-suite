@@ -33,6 +33,12 @@ flowchart TB
     subgraph SHARED["Shared Local Bento State (%APPDATA%/tanukura/bento)"]
         REG["registry.json<br/>Atomic Manifest Registry"]
         EVDB[("events.db (SQLite WAL)<br/>Durable Cross-App Event Log")]
+        HUBDB[("hub.db (SQLite WAL)<br/>Signals · Ideas · ADRs · Risks · Refactor")]
+    end
+
+    subgraph HUB["bento-hub (:8760 · web/ Control Plane)"]
+        HUB_API["/api/bento/* (Dogfooded) + /api/hub/*"]
+        HUB_CORE["Signal Radar · V3 Idea Compiler · Risk Register · SDK Lab"]
     end
 
     subgraph MM["model-mapper (:8761)"]
@@ -45,31 +51,33 @@ flowchart TB
         PP_CORE["Auto-Yield · Review Dispatcher · tok/s Tracker"]
     end
 
-    subgraph FUTURE["Future Bento Boxes (:8770–8799) & Bento Hub (:8760)"]
-        HUB["bento-hub (:8760)<br/>Unified Launcher · Tray · Cross-App Overview"]
-        NEXT["Next Bento Tools<br/>(Eval, Prompt Lab, Cluster Ops, etc.)"]
+    subgraph SS["stream-steward (:8770)"]
+        SS_API["/api/bento/* + Stream API"]
+        SS_CORE["Upstream Drift Filter · Semantic Triage · Worktree Sync"]
     end
 
     subgraph AGENTS["CLI & Local Agents"]
-        CLI["bento CLI (status · ports · events)"]
+        CLI["bento CLI (hub · status · ports · events)"]
         PUPPY["code-puppy + Skills"]
     end
 
+    HUB_API <-->|"dogfood register & discover"| REG
     MM_API <-->|"register / discover"| REG
     PP_API <-->|"register / discover"| REG
-    HUB <-->|"discover & aggregate"| REG
-    NEXT <-->|"register / discover"| REG
+    SS_API <-->|"register / discover"| REG
     CLI --> REG
     PUPPY --> REG
 
+    HUB_API <-->|"read / write governance"| HUBDB
+    HUB_API <-->|"live tail & publish"| EVDB
     MM_API <-->|"publish / poll"| EVDB
     PP_API <-->|"publish / poll"| EVDB
-    HUB <-->|"live tail"| EVDB
-    NEXT <-->|"publish / poll"| EVDB
+    SS_API <-->|"publish / poll"| EVDB
 
     MM_API -.->|"HTTP push (model.*)"| PP_API
     PP_API -.->|"HTTP push (cluster.* / benchmark.*)"| MM_API
     PP_API <-->|"BentoClient RPC"| MM_API
+    SS_API -.->|"HTTP push (stream.*)"| HUB_API
 ```
 
 ---
@@ -135,6 +143,9 @@ All Bento events follow `<domain>.<action>` naming:
 | `cluster.busy` / `cluster.idle` | `pr-proctor` | `endpoint_id`, `connections`, `decode_tps` | Any background GPU batch/eval Bento box |
 | `stream.drift_detected` | `stream-steward` | `stream_id`, `upstream_repo`, `commits_behind`, `risk_level`, `contract_hits` | `pr-proctor`, `bento-hub` |
 | `stream.sync_completed` | `stream-steward` | `stream_id`, `from_sha`, `to_sha`, `status` | `pr-proctor`, `bento-hub` |
+| `signal.scored` | `bento-hub` | `signal_id`, `title`, `combined_score`, `status` (`spike_ready` at `>= 8/10`) | `bento-hub`, strategy & triage workflows |
+| `idea.compiled` | `bento-hub` | `idea_id`, `title`, `stage`, `target_tier`, `prompt_chars` | `bento-hub`, local AI coding agents |
+| `risk.flagged` | `bento-hub` | `risk_id`, `title`, `risk_class`, `severity`, `blast_radius` | `bento-hub`, release & refactor gates |
 
 ---
 
@@ -142,7 +153,7 @@ All Bento events follow `<domain>.<action>` naming:
 
 | Port | Reserved For | Notes |
 | :---: | :--- | :--- |
-| `8760` | `bento-hub` | Future unified launcher, tray controller & cross-app overview |
+| `8760` | `bento-hub` | Hosted `web/` Control Plane (`uv run bento hub`) — dogfoods `/api/bento/*`, Signal Radar, Idea Accelerator, Knowledge/ADRs & Risk/Refactor Governance |
 | `8761` | `model-mapper` | Zero-copy Model Vault & Node Map |
 | `8765` | `pr-proctor` | Automated PR Review & Spark Auto-Yield Mission Control |
 | `8770` | `stream-steward` | Upstream Drift Analyzer & Wrapper Sync Pipeliner |
@@ -153,8 +164,9 @@ All Bento events follow `<domain>.<action>` naming:
 ## 7. Security & Local-Only Boundaries
 
 1. **Loopback Only by Default:** Every Bento box binds strictly to `127.0.0.1` unless the user explicitly configures `--host`.
-2. **Zero Secrets in Events or Registry:** `registry.json`, `events.db`, and `/api/bento/*` payloads must **never** include GitHub tokens, API keys, or private credentials.
+2. **Zero Secrets in Events or Registry:** `registry.json`, `events.db`, `hub.db`, and `/api/bento/*` payloads must **never** include GitHub tokens, API keys, or private credentials.
 3. **Fail-Open Standalone Operation:** If no sibling Bento boxes are running—or if `tanukura-bento-suite` is unreachable—every Bento tool must continue operating 100% standalone without errors.
+4. **Tiered Ownership & Sunset Discipline:** Every `BentoAppManifest` declares its `tier` (`tier1_kernel`, `tier2_shared`, `tier3_product`), `status` (`active`, `experimental`, `deprecated`), `sunset_date`, `permissions`, and `fallback_adapter` so experimental capabilities snap on and off cleanly.
 
 ---
 
@@ -162,9 +174,9 @@ All Bento events follow `<domain>.<action>` naming:
 
 ```mermaid
 flowchart LR
-    P1["Phase 1 (Now · v0.0.1)<br/>Standalone Bento Boxes<br/>model-mapper + pr-proctor<br/>Shared Brand + SDK Contract"]
-    P2["Phase 2 (v0.1.0)<br/>Wire Bento SDK into Boxes<br/>Live model.verified <-> benchmark.recorded<br/>Cross-App Peer Badges in UI"]
-    P3["Phase 3 (v0.2.0)<br/>Unified Bento Hub (:8760)<br/>Single Tray Launcher · Global Health<br/>Unified Event & Telemetry Console"]
+    P1["Phase 1 (Done · v0.0.1)<br/>Standalone Bento Boxes<br/>model-mapper · pr-proctor · stream-steward<br/>Shared Brand + SDK Contract"]
+    P2["Phase 2 (Done · v0.0.1)<br/>Hosted Bento Hub (:8760)<br/>SDK Dogfooding + Signal Radar<br/>V3 Idea Compiler · ADRs · Risk Register"]
+    P3["Phase 3 (v0.1.0)<br/>Live Cross-Box Mesh<br/>model.verified <-> benchmark.recorded<br/>stream.drift_detected -> pr-proctor"]
 
     P1 --> P2 --> P3
 ```

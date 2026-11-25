@@ -15,3 +15,6 @@ build/
 !.env.example
 .DS_Store
 Thumbs.db
+web/node_modules/
+web/dist/
+big-brain-concepts/

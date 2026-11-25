@@ -48,6 +48,9 @@ class BentoAppManifest(BaseModel):
     name: str  # Human display name e.g. "PR Proctor"
     version: str = "0.1.0"
     bento_version: str = BENTO_VERSION
+    tier: str = "tier3_product"  # tier1_kernel | tier2_cartridge | tier3_product
+    status: str = "active"  # experimental | active | deprecated
+    sunset_date: str = ""  # Required for experimental cartridges (anti-bloat discipline)
     description: str = ""
     base_url: str  # e.g. http://127.0.0.1:8765
     port: int
@@ -56,6 +59,10 @@ class BentoAppManifest(BaseModel):
     consumes: list[str] = Field(default_factory=list)  # e.g. ["llm.telemetry", "pr.reviews"]
     event_topics: list[str] = Field(default_factory=list)  # topics this app publishes
     event_subscriptions: list[str] = Field(default_factory=list)  # topics this app wants pushed
+    permissions: dict[str, bool] = Field(
+        default_factory=lambda: {"network_egress": False, "pii_access": False}
+    )
+    fallback_adapter: str = ""
     started_at: str = Field(default_factory=utc_now_iso)
     updated_at: str = Field(default_factory=utc_now_iso)
 
