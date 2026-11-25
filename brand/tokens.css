@@ -1,0 +1,30 @@
+/* Tanukura Bento Suite (v0.0.1) — Canonical Brand & Dark-Mode UI Tokens */
+
+:root {
+  color-scheme: dark;
+
+  /* Authentic Tanukura Hanko Stamp Palette */
+  --tanukura-seal: #ba2f1d;
+  --tanukura-seal-highlight: #c83622;
+  --tanukura-seal-deep: #a62616;
+  --tanukura-cream: #fbf4e8;
+
+  /* Bento Surface Hierarchy (Zinc Dark) */
+  --bento-bg-canvas: #09090b;
+  --bento-bg-surface: #18181b;
+  --bento-bg-elevated: #27272a;
+  --bento-border: #27272a;
+  --bento-border-strong: #3f3f46;
+
+  /* Typography */
+  --bento-text-primary: #f4f4f5;
+  --bento-text-secondary: #a1a1aa;
+  --bento-text-muted: #71717a;
+
+  /* Semantic Status Accents */
+  --bento-accent-primary: #22d3ee;   /* Cyan 400 — interactive focus / active telemetry */
+  --bento-accent-secondary: #a78bfa; /* Violet 400 — sandbox / secondary lens */
+  --bento-status-ok: #34d399;        /* Emerald 400 — verified / approved / online */
+  --bento-status-warn: #fbbf24;      /* Amber 400 — queued / auto-yielding / local-only */
+  --bento-status-danger: #fb7185;    /* Rose 400 — blocking / error / offline */
+}

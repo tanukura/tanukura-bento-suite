@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tanukura-bento-suite"
+version = "0.0.1"
+description = "Tanukura Bento platform foundation: inter-app discovery, local event bus, shared contracts, and UI/engineering continuity standards."
+readme = "README.md"
+license = { text = "AGPL-3.0-only" }
+authors = [{ name = "Tanukura" }]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "httpx>=0.27.0",
+    "pydantic>=2.9.0",
+    "rich>=13.9.0",
+    "typer>=0.12.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.8.0",
+]
+
+[project.scripts]
+bento = "tanukura_bento.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tanukura_bento"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--basetemp=.pytest_tmp"

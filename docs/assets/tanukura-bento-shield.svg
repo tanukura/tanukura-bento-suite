@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="328" height="64" viewBox="0 0 328 64" role="img" aria-label="Tanukura Bento Platform v0.0.1">
+  <defs>
+    <linearGradient id="plateGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#18181B"/>
+      <stop offset="100%" stop-color="#09090B"/>
+    </linearGradient>
+    <linearGradient id="sealGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#C83622"/>
+      <stop offset="100%" stop-color="#A62616"/>
+    </linearGradient>
+    <linearGradient id="bentoAccent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Shield Plate -->
+  <rect x="1" y="1" width="326" height="62" rx="14" fill="url(#plateGrad)" stroke="#27272A" stroke-width="1.5"/>
+  <!-- Subtle Top Accent Hairline -->
+  <rect x="74" y="1.5" width="238" height="2" rx="1" fill="url(#bentoAccent)" opacity="0.65"/>
+
+  <!-- Authentic Tanukura Hanko Stamp -->
+  <g transform="translate(10, 8)">
+    <rect width="48" height="48" rx="9" fill="url(#sealGrad)"/>
+    <rect x="2.5" y="2.5" width="43" height="43" rx="7" fill="none" stroke="#FBF4E8" stroke-opacity="0.22" stroke-width="1"/>
+    <text x="25.2" y="26.2" fill="#000000" fill-opacity="0.35" font-family="'Yu Mincho','Hiragino Mincho ProN','Noto Serif JP','MS Mincho',serif" font-size="31" font-weight="700" text-anchor="middle" dominant-baseline="central">狸</text>
+    <text x="24" y="25" fill="#FBF4E8" font-family="'Yu Mincho','Hiragino Mincho ProN','Noto Serif JP','MS Mincho',serif" font-size="31" font-weight="700" text-anchor="middle" dominant-baseline="central">狸</text>
+  </g>
+
+  <!-- Divider -->
+  <line x1="70" y1="14" x2="70" y2="50" stroke="#27272A" stroke-width="1"/>
+
+  <!-- Brand Wordmark + Suite -->
+  <text x="84" y="25" fill="#F4F4F5" font-family="Inter,ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="13" font-weight="700" letter-spacing="2.2">TANUKURA</text>
+  <text x="84" y="45" fill="#A1A1AA" font-family="Inter,ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" letter-spacing="1.4">BENTO SUITE</text>
+
+  <!-- Right Version Pill -->
+  <g transform="translate(212, 16)">
+    <rect width="102" height="32" rx="8" fill="#111114" stroke="#27272A" stroke-width="1"/>
+    <circle cx="15" cy="16" r="3.5" fill="#22D3EE"/>
+    <text x="26" y="13.5" fill="#E4E4E7" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10.5" font-weight="700">BENTO</text>
+    <text x="26" y="25.5" fill="#71717A" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="9.5" font-weight="600">v0.0.1</text>
+  </g>
+</svg>
