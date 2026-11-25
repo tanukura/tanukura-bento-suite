@@ -49,7 +49,7 @@ def ports() -> None:
     table.add_column("Default URL")
     for app_id, port in sorted(BENTO_PORTS.items(), key=lambda kv: kv[1]):
         table.add_row(app_id, str(port), f"http://127.0.0.1:{port}")
-    table.add_row("future-boxes", "8770-8799", "Reserved for upcoming Bento tools")
+    table.add_row("future-boxes", "8771-8799", "Reserved for upcoming Bento tools")
     console.print(table)
 
 

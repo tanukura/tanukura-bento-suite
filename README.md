@@ -57,6 +57,7 @@ Every tool in the **Tanukura · Bento** suite is designed to stand cleanly on it
 | **`bento-hub`** *(planned)* | `8760` | *Upcoming* | Unified tray launcher, cross-app dashboard, and live Bento Event Bus monitor. |
 | **`model-mapper`** | `8761` | [`tanukura/model-mapper`](https://github.com/tanukura/model-mapper) | Standalone zero-copy Model Vault, SHA-256 validator &amp; visual Node Map for 25+ AI apps. |
 | **`pr-proctor`** | `8765` | [`tanukura/pr-proctor`](https://github.com/tanukura/pr-proctor) | Local Mission Control for automated PR reviews, DGX Spark Auto-Yield, SmolVM isolation &amp; tok/s benchmarking. |
+| **`stream-steward`** | `8770` | [`tanukura/stream-steward`](https://github.com/tanukura/stream-steward) | Upstream drift analyzer and wrapper sync pipeliner for keeping operator wrappers aligned with moving upstreams. |
 | **`tanukura-bento-suite`** | *SDK / Spec* | *This repo (private)* | Shared platform SDK, event bus, local discovery, brand assets &amp; app standards. |
 
 ---

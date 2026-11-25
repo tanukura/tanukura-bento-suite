@@ -14,10 +14,11 @@ BENTO_VERSION = "0.0.1"
 
 # Deterministic localhost port registry so Bento boxes never collide.
 BENTO_PORTS: dict[str, int] = {
-    "bento-hub": 8760,      # Future unified Tanukura Bento tray/launcher & dashboard
-    "model-mapper": 8761,   # Zero-copy Model Vault & Node Map
-    "pr-proctor": 8765,     # Automated PR Review & Spark Auto-Yield Mission Control
-    # 8770 - 8799 reserved for upcoming Bento boxes
+    "bento-hub": 8760,       # Future unified Tanukura Bento tray/launcher & dashboard
+    "model-mapper": 8761,    # Zero-copy Model Vault & Node Map
+    "pr-proctor": 8765,      # Automated PR Review & Spark Auto-Yield Mission Control
+    "stream-steward": 8770,  # Upstream Drift Analyzer & Wrapper Sync Pipeliner
+    # 8771 - 8799 reserved for upcoming Bento boxes
 }
 
 

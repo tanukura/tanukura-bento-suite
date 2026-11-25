@@ -133,6 +133,8 @@ All Bento events follow `<domain>.<action>` naming:
 | `pr.reviewed` | `pr-proctor` | `pr_id`, `verdict`, `blocking_count`, `duration_s` | `bento-hub`, agent workflows |
 | `benchmark.recorded` | `pr-proctor` | `model`, `pr_id`, `avg_decode_tps`, `peak_decode_tps`, `peak_vram_bytes` | `model-mapper` (real-world speed badge!), `bento-hub` |
 | `cluster.busy` / `cluster.idle` | `pr-proctor` | `endpoint_id`, `connections`, `decode_tps` | Any background GPU batch/eval Bento box |
+| `stream.drift_detected` | `stream-steward` | `stream_id`, `upstream_repo`, `commits_behind`, `risk_level`, `contract_hits` | `pr-proctor`, `bento-hub` |
+| `stream.sync_completed` | `stream-steward` | `stream_id`, `from_sha`, `to_sha`, `status` | `pr-proctor`, `bento-hub` |
 
 ---
 
@@ -143,7 +145,8 @@ All Bento events follow `<domain>.<action>` naming:
 | `8760` | `bento-hub` | Future unified launcher, tray controller & cross-app overview |
 | `8761` | `model-mapper` | Zero-copy Model Vault & Node Map |
 | `8765` | `pr-proctor` | Automated PR Review & Spark Auto-Yield Mission Control |
-| `8770–8799` | *Upcoming Bento Boxes* | Allocated sequentially in `tanukura_bento.manifest.BENTO_PORTS` |
+| `8770` | `stream-steward` | Upstream Drift Analyzer & Wrapper Sync Pipeliner |
+| `8771–8799` | *Upcoming Bento Boxes* | Allocated sequentially in `tanukura_bento.manifest.BENTO_PORTS` |
 
 ---
 
