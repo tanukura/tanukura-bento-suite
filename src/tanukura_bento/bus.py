@@ -93,6 +93,7 @@ class BentoEventBus:
         payload: dict[str, Any] | None = None,
         correlation_id: str = "",
         push_to_peers: bool = True,
+        async_push: bool = False,
         keep_last: int = 5000,
     ) -> BentoEvent:
         """Persist an event to the shared WAL bus and optionally push to subscribed running peers."""
@@ -113,7 +114,15 @@ class BentoEventBus:
             )
 
         if push_to_peers:
-            self._push_event(evt)
+            if async_push:
+                threading.Thread(
+                    target=self._push_event,
+                    args=(evt,),
+                    name=f"bento-push-{evt.topic}",
+                    daemon=True,
+                ).start()
+            else:
+                self._push_event(evt)
         return evt
 
     def _push_event(self, evt: BentoEvent) -> int:

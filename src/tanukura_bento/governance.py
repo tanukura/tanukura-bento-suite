@@ -166,8 +166,8 @@ SEED_PRODUCTS: list[ProductTrack] = [
         status="active",
         refactor_phase=3,
         golden_eval_ready=True,
-        bento_sdk_wired=False,
-        notes="Standalone zero-copy Model Vault, SHA-256 validator & XYFlow Node Map.",
+        bento_sdk_wired=True,
+        notes="Standalone zero-copy Model Vault, SHA-256 validator & XYFlow Node Map (Bento SDK wired).",
     ),
     ProductTrack(
         app_id="pr-proctor",
@@ -179,8 +179,8 @@ SEED_PRODUCTS: list[ProductTrack] = [
         status="active",
         refactor_phase=3,
         golden_eval_ready=True,
-        bento_sdk_wired=False,
-        notes="Mission Control for Prism PR reviews, DGX Spark Auto-Yield, tok/s tracking & SmolVM.",
+        bento_sdk_wired=True,
+        notes="Mission Control for Prism PR reviews, DGX Spark Auto-Yield, tok/s tracking & SmolVM (Bento SDK wired).",
     ),
     ProductTrack(
         app_id="stream-steward",

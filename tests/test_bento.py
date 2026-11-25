@@ -152,3 +152,39 @@ def test_bento_hub_dogfood_signals_ideas_and_governance(tmp_path: Path) -> None:
     topics = {e["topic"] for e in evts}
     assert "signal.scored" in topics
     assert "idea.compiled" in topics
+
+    # Verify Hub reacts to pushed stream.drift_detected (BREAKING) -> auto-creates Risk,
+    # and stream.sync_completed (tests_passed=True) -> auto-mitigates Risk!
+    r_drift = client.post(
+        "/api/bento/events",
+        json={
+            "topic": "stream.drift_detected",
+            "source_app": "stream-steward",
+            "payload": {
+                "stream_id": "prism_wrapper",
+                "classification": "BREAKING",
+                "surface_hits": ["src/api/client.py"],
+                "summary": "Required port arg added",
+            },
+        },
+    )
+    assert r_drift.status_code == 200
+    risks = {r["id"]: r for r in client.get("/api/hub/risks").json()}
+    assert "RISK-DRIFT-prism_wrapper" in risks
+    assert risks["RISK-DRIFT-prism_wrapper"]["status"] == "open"
+
+    r_sync = client.post(
+        "/api/bento/events",
+        json={
+            "topic": "stream.sync_completed",
+            "source_app": "stream-steward",
+            "payload": {
+                "stream_id": "prism_wrapper",
+                "branch_name": "sync/upstream-abc123",
+                "tests_passed": True,
+            },
+        },
+    )
+    assert r_sync.status_code == 200
+    risks_after = {r["id"]: r for r in client.get("/api/hub/risks").json()}
+    assert risks_after["RISK-DRIFT-prism_wrapper"]["status"] == "mitigated"

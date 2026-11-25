@@ -20,11 +20,12 @@ from tanukura_bento.governance import (
     IdeaStage,
     KnowledgeRecord,
     ProductTrack,
+    RiskCategory,
     RiskItem,
     SignalItem,
     SignalStatus,
 )
-from tanukura_bento.manifest import BENTO_PORTS, BENTO_VERSION, BentoAppManifest
+from tanukura_bento.manifest import BENTO_PORTS, BENTO_VERSION, BentoAppManifest, BentoEvent
 from tanukura_bento.registry import BentoRegistry
 
 DEFAULT_HUB_PORT = BENTO_PORTS["bento-hub"]
@@ -90,8 +91,48 @@ def create_hub_app(
         allow_headers=["*"],
     )
 
-    # Dogfooding: Bento Hub mounts its own canonical /api/bento/* SDK router!
-    app.include_router(create_bento_router(manifest, registry=reg))
+    # Dogfooding: Bento Hub mounts its own canonical /api/bento/* SDK router and reacts to live peer pushes!
+    received_push_events: list[dict[str, Any]] = []
+    app.state.received_push_events = received_push_events
+
+    def _on_bento_event(evt: BentoEvent) -> None:
+        received_push_events.append(evt.model_dump())
+        if len(received_push_events) > 100:
+            del received_push_events[:-100]
+
+        # Automated Cross-Product Risk Governance reactions to Stream Steward events
+        if evt.topic == "stream.drift_detected":
+            classification = str(evt.payload.get("classification", "")).upper()
+            stream_id = str(evt.payload.get("stream_id", "unknown"))
+            if classification == "BREAKING":
+                hits = evt.payload.get("surface_hits") or []
+                hits_str = ", ".join(str(h) for h in hits[:5]) if isinstance(hits, list) else str(hits)
+                db.upsert_risk(
+                    RiskItem(
+                        id=f"RISK-DRIFT-{stream_id}",
+                        title=f"Breaking Upstream Drift Detected on {stream_id}",
+                        affected_products=[stream_id, "stream-steward"],
+                        shared_contract=hits_str or "WRAPPER_MANIFEST.md",
+                        category=RiskCategory.CONTRACT_DRIFT,
+                        blast_radius="high",
+                        mitigation=str(evt.payload.get("summary") or "Run Stream Steward worktree sync pipeline."),
+                        fallback_adapter="Pinned upstream SHA in .upstream-sync.json",
+                        owner="Stream Steward",
+                        review_cadence="Immediate",
+                        status="open",
+                    )
+                )
+        elif evt.topic == "stream.sync_completed" and evt.payload.get("tests_passed"):
+            stream_id = str(evt.payload.get("stream_id", "unknown"))
+            risk_id = f"RISK-DRIFT-{stream_id}"
+            for existing in db.list_risks():
+                if existing.id == risk_id and existing.status == "open":
+                    existing.status = "mitigated"
+                    existing.mitigation = f"Verified sync branch {evt.payload.get('branch_name', '')} passed parity tests."
+                    db.upsert_risk(existing)
+                    break
+
+    app.include_router(create_bento_router(manifest, registry=reg, on_event=_on_bento_event))
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
@@ -140,7 +181,8 @@ def create_hub_app(
             "signal.scored",
             source_app="bento-hub",
             payload={"signal_id": saved.id, "title": saved.title, "score": saved.combined_score},
-            push_to_peers=False,
+            push_to_peers=True,
+            async_push=True,
         )
         return saved.model_dump() | {"combined_score": saved.combined_score}
 
@@ -169,7 +211,8 @@ def create_hub_app(
             "idea.compiled",
             source_app="bento-hub",
             payload={"idea_id": compiled.id, "title": compiled.title, "from_signal": sig.id},
-            push_to_peers=False,
+            push_to_peers=True,
+            async_push=True,
         )
         return {"signal": sig.model_dump() | {"combined_score": sig.combined_score}, "idea": compiled.model_dump()}
 
@@ -198,7 +241,8 @@ def create_hub_app(
             "idea.compiled",
             source_app="bento-hub",
             payload={"idea_id": compiled.id, "title": compiled.title},
-            push_to_peers=False,
+            push_to_peers=True,
+            async_push=True,
         )
         return compiled.model_dump()
 
@@ -229,7 +273,8 @@ def create_hub_app(
             "risk.flagged",
             source_app="bento-hub",
             payload={"risk_id": saved.id, "title": saved.title, "blast_radius": saved.blast_radius},
-            push_to_peers=False,
+            push_to_peers=True,
+            async_push=True,
         )
         return saved.model_dump()
 
