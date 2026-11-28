@@ -8,9 +8,12 @@
   --tanukura-seal-highlight: #c83622;
   --tanukura-seal-deep: #a62616;
   --tanukura-cream: #fbf4e8;
+  --tanukura-cream-tui: #f4e3c1; /* Warm torinoko washi cream tuned for pure-black TUI contrast */
 
   /* Bento Surface Hierarchy (Zinc Dark) */
   --bento-bg-canvas: #09090b;
+  --bento-canvas-seigaiha: #2a2a33;
+  --bento-canvas-fade: #131318;
   --bento-bg-surface: #18181b;
   --bento-bg-elevated: #27272a;
   --bento-border: #27272a;
@@ -24,6 +27,7 @@
   /* Semantic Status Accents */
   --bento-accent-primary: #22d3ee;   /* Cyan 400 — interactive focus / active telemetry */
   --bento-accent-secondary: #a78bfa; /* Violet 400 — sandbox / secondary lens */
+  --bento-accent-preset: #fb923c;    /* Orange 400 — loadout presets & warm kaki-iro accent */
   --bento-status-ok: #34d399;        /* Emerald 400 — verified / approved / online */
   --bento-status-warn: #fbbf24;      /* Amber 400 — queued / auto-yielding / local-only */
   --bento-status-danger: #fb7185;    /* Rose 400 — blocking / error / offline */

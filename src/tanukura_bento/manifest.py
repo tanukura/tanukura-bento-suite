@@ -18,7 +18,8 @@ BENTO_PORTS: dict[str, int] = {
     "model-mapper": 8761,    # Zero-copy Model Vault & Node Map
     "pr-proctor": 8765,      # Automated PR Review & Spark Auto-Yield Mission Control
     "stream-steward": 8770,  # Upstream Drift Analyzer & Wrapper Sync Pipeliner
-    # 8771 - 8799 reserved for upcoming Bento boxes
+    "vm-vanguard": 8775,     # SmolVM MicroVM Orchestrator, Pydantic AI SmolvmCliBackend & Model-RAM Reclamation
+    # 8776 - 8799 reserved for upcoming Bento boxes
 }
 
 

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="116" viewBox="0 0 900 116" fill="none" color="#202737">
+  <title>Tanukura Tail Mark</title>
+  <desc>Sumi-ink git-branch tail rail and commit-node eye extracted directly from the canonical Tanukura lockup SVG, using currentColor (default sumi-ink #202737) with subtle sheen and stamp-edge finish so it adapts cleanly across light paper and dark console surfaces. Zero font dependencies.</desc>
+  <rect id="background" x="0.0" y="0.0" width="900.0" height="116.0" fill="#00000000" />
+  <defs>
+    <linearGradient id="inkSheen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.08" />
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.01" />
+      <stop offset="1" stop-color="#000000" stop-opacity="0.12" />
+    </linearGradient>
+    <filter id="stampEdge" x="-2%" y="-2%" width="104%" height="104%">
+      <feGaussianBlur stdDeviation="0.22" />
+    </filter>
+  </defs>
+
+  <g id="tail-rail" transform="translate(-96.00 -167.95)" filter="url(#stampEdge)">
+    <g id="tail-rail-ground" fill="currentColor" fill-rule="evenodd">
+      <path id="rail-left-segment" d="M 103.00 174.60 H 191.20 A 79.30 79.30 0 0 0 161.20 204.30 H 103.00 Z" />
+      <path id="rail-arch-and-eye" d="M 103.00 247.50 H 136.70 C 166.60 247.50, 181.70 222.50, 186.30 215.50 C 200.00 194.40, 229.90 174.60, 278.00 174.60 H 989.00 A 29.50 29.50 0 0 0 981.00 192.20 V 204.30 H 360.10 C 369.00 211.80, 381.50 247.50, 419.20 247.50 H 981.00 V 259.50 A 29.50 29.50 0 0 0 987.30 277.30 H 416.50 C 346.20 277.30, 354.20 225.70, 312.30 213.00 A 41.30 41.30 0 1 1 243.70 213.00 C 201.80 225.70, 209.80 277.30, 139.50 277.30 H 103.00 Z M 260.40 236.00 A 17.60 17.60 0 1 0 295.60 236.00 A 17.60 17.60 0 1 0 260.40 236.00 Z" />
+    </g>
+    <g id="tail-rail-sheen" fill="url(#inkSheen)" fill-rule="evenodd">
+      <path d="M 103.00 174.60 H 191.20 A 79.30 79.30 0 0 0 161.20 204.30 H 103.00 Z" />
+      <path d="M 103.00 247.50 H 136.70 C 166.60 247.50, 181.70 222.50, 186.30 215.50 C 200.00 194.40, 229.90 174.60, 278.00 174.60 H 989.00 A 29.50 29.50 0 0 0 981.00 192.20 V 204.30 H 360.10 C 369.00 211.80, 381.50 247.50, 419.20 247.50 H 981.00 V 259.50 A 29.50 29.50 0 0 0 987.30 277.30 H 416.50 C 346.20 277.30, 354.20 225.70, 312.30 213.00 A 41.30 41.30 0 1 1 243.70 213.00 C 201.80 225.70, 209.80 277.30, 139.50 277.30 H 103.00 Z M 260.40 236.00 A 17.60 17.60 0 1 0 295.60 236.00 A 17.60 17.60 0 1 0 260.40 236.00 Z" />
+    </g>
+  </g>
+</svg>

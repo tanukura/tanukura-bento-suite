@@ -144,9 +144,7 @@ export default function App() {
       <header className="sticky top-0 z-30 border-b border-zinc-800 bg-zinc-950/95 backdrop-blur-md">
         <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-[#BA2F1D] flex items-center justify-center shadow-lg font-serif text-[#FBF4E8] font-bold text-base">
-              狸
-            </div>
+            <img src="/favicon.svg" alt="Tanukura hanko seal" className="w-8 h-8 shrink-0 drop-shadow-md" />
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-sm font-bold tracking-tight text-zinc-100">Tanukura Bento Hub</h1>

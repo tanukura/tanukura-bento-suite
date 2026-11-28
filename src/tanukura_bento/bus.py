@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from tanukura_bento.auth import auth_headers
 from tanukura_bento.manifest import BentoEvent, get_bento_home
 from tanukura_bento.registry import BentoRegistry
 
@@ -38,7 +39,9 @@ class BentoClient:
         base = self.resolve_url(app_id)
         url = f"{base}/{path.lstrip('/')}"
         with httpx.Client(timeout=self.timeout) as client:
-            resp = client.request(method.upper(), url, json=json_body, params=params)
+            resp = client.request(
+                method.upper(), url, json=json_body, params=params, headers=auth_headers()
+            )
             resp.raise_for_status()
             if resp.headers.get("content-type", "").startswith("application/json"):
                 return resp.json()
@@ -52,7 +55,15 @@ class BentoClient:
 
 
 class BentoEventBus:
-    """Durable SQLite WAL local event log with optional best-effort HTTP push to subscribed Bento peers."""
+    """Durable SQLite WAL local event log with optional best-effort HTTP push to subscribed Bento peers.
+
+    The log is **append-only**: ``bento_events`` carries ``BEFORE UPDATE`` and
+    ``BEFORE DELETE`` triggers that ``RAISE(ABORT)``. ``v0.0.1`` pruned the tail
+    of the table on every publish (``DELETE ... LIMIT 5000``), which silently
+    destroyed audit history and could delete rows a reader had just been handed
+    a ``seq`` for. Retention now belongs to the Horizon 2 ``.jsonl.zst`` segment
+    sealer (Playbook 02 §5), not to the write path.
+    """
 
     def __init__(
         self,
@@ -85,6 +96,27 @@ class BentoEventBus:
                 )
                 """
             )
+            # Append-only ledger: content is immutable once written. Any attempt
+            # to prune or rewrite history aborts deterministically at the DB
+            # layer rather than relying on application discipline.
+            conn.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS bento_events_immutable_update
+                BEFORE UPDATE ON bento_events
+                BEGIN
+                    SELECT RAISE(ABORT, 'immutable ledger: bento_events is append-only');
+                END
+                """
+            )
+            conn.execute(
+                """
+                CREATE TRIGGER IF NOT EXISTS bento_events_immutable_delete
+                BEFORE DELETE ON bento_events
+                BEGIN
+                    SELECT RAISE(ABORT, 'immutable ledger: bento_events is append-only');
+                END
+                """
+            )
 
     def publish(
         self,
@@ -94,7 +126,6 @@ class BentoEventBus:
         correlation_id: str = "",
         push_to_peers: bool = True,
         async_push: bool = False,
-        keep_last: int = 5000,
     ) -> BentoEvent:
         """Persist an event to the shared WAL bus and optionally push to subscribed running peers."""
         evt = BentoEvent(
@@ -107,10 +138,6 @@ class BentoEventBus:
             conn.execute(
                 "INSERT INTO bento_events(id, topic, source_app, timestamp, payload) VALUES(?, ?, ?, ?, ?)",
                 (evt.id, evt.topic, evt.source_app, evt.timestamp, evt.model_dump_json()),
-            )
-            conn.execute(
-                "DELETE FROM bento_events WHERE seq NOT IN (SELECT seq FROM bento_events ORDER BY seq DESC LIMIT ?)",
-                (keep_last,),
             )
 
         if push_to_peers:
@@ -142,6 +169,7 @@ class BentoEventBus:
                     r = client.post(
                         f"{peer.base_url.rstrip('/')}/api/bento/events",
                         json=evt.model_dump(),
+                        headers=auth_headers(),
                     )
                     if r.status_code < 300:
                         delivered += 1

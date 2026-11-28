@@ -196,6 +196,19 @@ SEED_PRODUCTS: list[ProductTrack] = [
         sunset_date="2027-01-31",
         notes="First Bento box built natively on tanukura-bento-suite: 3-stage upstream drift & worktree sync.",
     ),
+    ProductTrack(
+        app_id="vm-vanguard",
+        name="VM Vanguard",
+        repo="tanukura/vm-vanguard",
+        visibility="private",
+        tier="tier2_cartridge",
+        port=BENTO_PORTS["vm-vanguard"],
+        status="active",
+        refactor_phase=4,
+        golden_eval_ready=True,
+        bento_sdk_wired=True,
+        notes="SmolVM microVM orchestrator & Pydantic AI SmolvmCliBackend: ephemeral sandboxes, persistent DB/web/K3s/K0s VMs & model-RAM reclaim.",
+    ),
 ]
 
 SEED_KNOWLEDGE: list[KnowledgeRecord] = [

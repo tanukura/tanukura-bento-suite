@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -26,6 +27,7 @@ from tanukura_bento.governance import (
     SignalStatus,
 )
 from tanukura_bento.manifest import BENTO_PORTS, BENTO_VERSION, BentoAppManifest, BentoEvent
+from tanukura_bento.node_doctor import run_cluster_doctor
 from tanukura_bento.registry import BentoRegistry
 
 DEFAULT_HUB_PORT = BENTO_PORTS["bento-hub"]
@@ -39,6 +41,39 @@ class PublishEventPayload(BaseModel):
     payload: dict[str, Any] = {}
 
 
+class NodeDoctorPayload(BaseModel):
+    hosts: list[str] | None = None
+    rss_limit_mib: float = 384.0
+    fix: bool = False
+    install_cgroup_caps: bool = False
+    cap_max_mib: int = 256
+
+
+def _allowed_origins(host: str, port: int) -> list[str]:
+    """Exact loopback origins only.
+
+    `PM-002`: `allow_origins=["*"]` combined with `allow_credentials=True` lets
+    any web page the user has open read hub state and drive hub mutations. The
+    dashboard is served from the hub's own origin, so no wildcard is needed.
+    """
+    origins: list[str] = []
+    for loopback in dict.fromkeys((host, "127.0.0.1", "localhost")):
+        origin = f"http://{loopback}:{port}"
+        if origin not in origins:
+            origins.append(origin)
+    extra = os.environ.get("BENTO_ALLOWED_ORIGINS", "")
+    origins.extend(o.strip() for o in extra.split(",") if o.strip())
+    return origins
+
+
+def _allowed_hosts(host: str, port: int) -> set[str]:
+    """`Host` header allowlist -- blocks DNS rebinding (`Host: evil.com`)."""
+    hosts = {f"{host}:{port}", f"127.0.0.1:{port}", f"localhost:{port}"}
+    extra = os.environ.get("BENTO_ALLOWED_HOSTS", "")
+    hosts.update(h.strip().lower() for h in extra.split(",") if h.strip())
+    return hosts
+
+
 def build_hub_manifest(host: str = "127.0.0.1", port: int = DEFAULT_HUB_PORT) -> BentoAppManifest:
     return BentoAppManifest(
         app_id="bento-hub",
@@ -50,9 +85,9 @@ def build_hub_manifest(host: str = "127.0.0.1", port: int = DEFAULT_HUB_PORT) ->
         base_url=f"http://{host}:{port}",
         port=port,
         provides=["bento.discovery", "bento.events", "bento.signals", "bento.ideas", "bento.governance"],
-        consumes=["models.vault", "pr.reviews", "streams.drift"],
+        consumes=["models.vault", "pr.reviews", "streams.drift", "vm.ephemeral_sandbox", "vm.persistent_host"],
         event_topics=["signal.scored", "idea.compiled", "risk.flagged"],
-        event_subscriptions=["model.*", "pr.*", "benchmark.*", "cluster.*", "stream.*"],
+        event_subscriptions=["model.*", "pr.*", "benchmark.*", "cluster.*", "stream.*", "vm.*"],
     )
 
 
@@ -85,11 +120,22 @@ def create_hub_app(
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=_allowed_origins(host, port),
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", "X-Bento-Token"],
     )
+
+    # Added after CORS so this middleware sits outermost: an untrusted `Host`
+    # header is refused before the request reaches a route or a CORS decision.
+    pinned_hosts = _allowed_hosts(host, port)
+
+    @app.middleware("http")
+    async def _pin_host_header(request: Request, call_next):
+        host_header = (request.headers.get("host") or "").lower()
+        if host_header not in pinned_hosts:
+            return JSONResponse({"detail": "untrusted Host header"}, status_code=403)
+        return await call_next(request)
 
     # Dogfooding: Bento Hub mounts its own canonical /api/bento/* SDK router and reacts to live peer pushes!
     received_push_events: list[dict[str, Any]] = []
@@ -137,6 +183,17 @@ def create_hub_app(
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         return {"status": "ok", "app": "bento-hub", "version": BENTO_VERSION}
+
+    @app.post("/api/hub/nodes/doctor")
+    def hub_nodes_doctor(payload: NodeDoctorPayload) -> dict[str, Any]:
+        return run_cluster_doctor(
+            hosts=payload.hosts,
+            rss_limit_mib=payload.rss_limit_mib,
+            fix=payload.fix,
+            install_cgroup_caps=payload.install_cgroup_caps,
+            cap_max_mib=payload.cap_max_mib,
+            event_bus=bus,
+        )
 
     @app.get("/api/hub/overview")
     def hub_overview(verify_peers: bool = False) -> dict[str, Any]:
@@ -303,6 +360,11 @@ def create_hub_app(
     def publish_event(body: PublishEventPayload) -> dict[str, Any]:
         evt = bus.publish(body.topic, source_app=body.source_app, payload=body.payload, push_to_peers=True)
         return evt.model_dump()
+
+    # --- Streamable HTTP MCP Endpoint (`/mcp`) backed by shared Bento TUI loadout ---
+    from tanukura_bento.mcp_server import mount_mcp_http_routes
+
+    mount_mcp_http_routes(app)
 
     # --- Serve Hosted Web Control Plane SPA ---
     dist_dir = WEB_DIST_DIR if (WEB_DIST_DIR / "index.html").exists() else REPO_WEB_DIST_DIR

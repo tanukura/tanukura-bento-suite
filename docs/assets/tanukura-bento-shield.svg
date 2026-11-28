@@ -1,17 +1,33 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="328" height="64" viewBox="0 0 328 64" role="img" aria-label="Tanukura Bento Platform v0.0.1">
+  <title>Tanukura Bento Suite v0.0.1</title>
+  <desc>Official Tanukura Bento Suite shield badge featuring the vermilion 狸 hanko seal, cream git-branch tail rail split by the k ascender, and vermilion geometric wordmark on a dark zinc plate.</desc>
   <defs>
     <linearGradient id="plateGrad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#18181B"/>
       <stop offset="100%" stop-color="#09090B"/>
     </linearGradient>
-    <linearGradient id="sealGrad" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="sealGround" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#C83622"/>
-      <stop offset="100%" stop-color="#A62616"/>
+      <stop offset="55%" stop-color="#B33A28"/>
+      <stop offset="100%" stop-color="#9E2A1A"/>
+    </linearGradient>
+    <linearGradient id="sealSheen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.13"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.02"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.12"/>
+    </linearGradient>
+    <linearGradient id="wordmarkVermilion" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E24B34"/>
+      <stop offset="55%" stop-color="#CF3A24"/>
+      <stop offset="100%" stop-color="#B32F1C"/>
     </linearGradient>
     <linearGradient id="bentoAccent" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#22D3EE"/>
       <stop offset="100%" stop-color="#A78BFA"/>
     </linearGradient>
+    <filter id="inkBleed" x="-8%" y="-8%" width="116%" height="116%">
+      <feGaussianBlur stdDeviation="0.2"/>
+    </filter>
   </defs>
 
   <!-- Outer Shield Plate -->
@@ -19,20 +35,30 @@
   <!-- Subtle Top Accent Hairline -->
   <rect x="74" y="1.5" width="238" height="2" rx="1" fill="url(#bentoAccent)" opacity="0.65"/>
 
-  <!-- Authentic Tanukura Hanko Stamp -->
-  <g transform="translate(10, 8)">
-    <rect width="48" height="48" rx="9" fill="url(#sealGrad)"/>
-    <rect x="2.5" y="2.5" width="43" height="43" rx="7" fill="none" stroke="#FBF4E8" stroke-opacity="0.22" stroke-width="1"/>
-    <text x="25.2" y="26.2" fill="#000000" fill-opacity="0.35" font-family="'Yu Mincho','Hiragino Mincho ProN','Noto Serif JP','MS Mincho',serif" font-size="31" font-weight="700" text-anchor="middle" dominant-baseline="central">狸</text>
-    <text x="24" y="25" fill="#FBF4E8" font-family="'Yu Mincho','Hiragino Mincho ProN','Noto Serif JP','MS Mincho',serif" font-size="31" font-weight="700" text-anchor="middle" dominant-baseline="central">狸</text>
+  <!-- Canonical Tanukura Hanko Seal (pre-transformed into 328x64 viewBox) -->
+  <g id="hanko">
+    <rect x="10" y="8" width="48" height="48" rx="8.25" fill="url(#sealGround)"/>
+    <rect x="10" y="8" width="48" height="48" rx="8.25" fill="url(#sealSheen)"/>
+    <rect x="12.62" y="10.81" width="42.75" height="42.38" rx="6.38" fill="none" stroke="#FBF4E8" stroke-opacity="0.20" stroke-width="0.6"/>
+    <path fill="#FBF4E8" filter="url(#inkBleed)" d="M 16.75 37.95 Q 20.82 34.93 24.13 30.26 Q 23.98 28.01 23.38 25.60 Q 21.12 27.85 18.41 29.66 L 17.05 26.65 Q 19.76 25.29 22.17 22.88 Q 20.82 19.72 18.26 16.86 L 20.22 15.05 Q 22.17 17.31 24.13 20.62 Q 25.49 19.27 27.45 15.50 L 29.55 17.16 Q 30.31 17.76 29.25 17.91 Q 27.60 21.08 25.49 23.18 Q 27.30 27.25 27.45 36.14 Q 27.60 48.94 22.02 48.94 H 19.31 L 19.01 46.08 H 21.87 Q 24.58 46.08 24.58 34.93 V 34.18 Q 21.87 37.95 18.11 41.11 Z M 49.44 16.71 V 34.48 H 46.88 V 33.58 H 41.46 V 38.10 H 49.29 V 40.96 H 41.46 V 45.48 H 51.25 V 48.34 H 27.90 V 45.48 H 38.44 V 40.96 H 30.31 V 38.10 H 38.44 V 33.58 H 33.02 V 34.78 H 30.46 V 16.71 Z M 46.88 19.12 H 41.46 V 23.94 H 46.88 Z M 38.44 19.12 H 33.02 V 23.94 H 38.44 Z M 38.44 26.35 H 33.02 V 31.17 H 38.44 Z M 46.88 26.35 H 41.46 V 31.17 H 46.88 Z"/>
   </g>
 
   <!-- Divider -->
   <line x1="70" y1="14" x2="70" y2="50" stroke="#27272A" stroke-width="1"/>
 
-  <!-- Brand Wordmark + Suite -->
-  <text x="84" y="25" fill="#F4F4F5" font-family="Inter,ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="13" font-weight="700" letter-spacing="2.2">TANUKURA</text>
-  <text x="84" y="45" fill="#A1A1AA" font-family="Inter,ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" letter-spacing="1.4">BENTO SUITE</text>
+  <!-- Tanukura Wordmark (Cream rail on dark plate + Vermilion geometric letterforms) -->
+  <path fill="#FBF4E8" fill-rule="evenodd" d="M 82.00 10.80 H 92.76 A 9.67 9.67 0 0 0 89.10 14.42 H 82.00 Z M 82.00 19.69 H 86.11 C 89.76 19.69, 91.60 16.64, 92.16 15.79 C 93.83 13.22, 97.48 10.80, 103.35 10.80 H 203.19 V 14.42 H 113.37 C 114.45 15.34, 115.98 19.69, 120.58 19.69 H 152.39 V 23.33 H 120.25 C 111.67 23.33, 112.65 17.03, 107.53 15.48 A 5.04 5.04 0 1 1 99.17 15.48 C 94.05 17.03, 95.03 23.33, 86.45 23.33 H 82.00 Z M 101.20 18.29 A 2.15 2.15 0 1 0 105.50 18.29 A 2.15 2.15 0 1 0 101.20 18.29 Z M 161.42 19.69 H 203.19 V 23.33 H 161.42 Z"/>
+  <g fill="url(#wordmarkVermilion)" fill-rule="evenodd">
+    <path d="M 101.36 24.77 H 105.42 V 27.77 A 5.01 5.01 0 1 1 101.36 27.77 Z M 101.28 32.35 A 2.10 2.10 0 1 0 105.49 32.35 A 2.10 2.10 0 1 0 101.28 32.35 Z"/>
+    <path d="M 123.93 37.07 V 30.86 A 6.57 6.57 0 1 0 118.51 37.32 V 32.39 A 1.82 1.82 0 1 1 119.25 30.94 V 37.07 Z"/>
+    <path d="M 126.71 37.04 V 29.91 A 5.56 5.56 0 0 1 137.82 29.91 V 37.04 H 133.20 V 29.91 A 0.94 0.94 0 0 0 131.32 29.91 V 37.04 Z"/>
+    <path d="M 140.66 24.77 H 145.28 V 31.94 A 0.93 0.93 0 0 0 147.15 31.94 V 24.77 H 151.77 V 31.94 A 5.55 5.55 0 0 1 140.66 31.94 Z"/>
+    <path d="M 154.60 19.69 H 159.21 V 37.07 H 154.60 Z M 161.64 24.59 H 166.47 L 164.18 29.26 L 167.56 37.07 H 162.43 L 159.53 29.23 Z"/>
+    <path d="M 168.51 24.77 H 173.13 V 31.94 A 0.93 0.93 0 0 0 174.99 31.94 V 24.77 H 179.61 V 31.94 A 5.55 5.55 0 0 1 168.51 31.94 Z"/>
+    <path d="M 182.47 37.04 V 29.94 A 5.59 5.59 0 0 1 189.32 24.49 V 29.56 A 1.29 1.29 0 0 0 187.12 30.48 V 37.04 Z"/>
+    <path d="M 203.19 37.07 V 30.86 A 6.57 6.57 0 1 0 197.77 37.32 V 32.39 A 1.82 1.82 0 1 1 198.51 30.94 V 37.07 Z"/>
+  </g>
+  <text x="82" y="53.5" fill="#A1A1AA" font-family="Inter,ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="9.5" font-weight="600" letter-spacing="1.6">BENTO SUITE</text>
 
   <!-- Right Version Pill -->
   <g transform="translate(212, 16)">

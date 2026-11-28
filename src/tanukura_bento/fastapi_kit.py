@@ -6,8 +6,9 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 
+from tanukura_bento.auth import require_bento_token
 from tanukura_bento.manifest import BentoAppManifest, BentoEvent
 from tanukura_bento.registry import BentoRegistry
 
@@ -32,7 +33,10 @@ def create_bento_router(
             for p in reg.discover_peers(verify_health=verify, exclude_app_id=manifest.app_id)
         ]
 
-    @router.post("/events")
+    # `PM-002`: event ingest mutates the bus and fires governance reactions, so
+    # it is a capability-gated route. There is deliberately no opt-out flag --
+    # the Horizon 0 exit gate is "0 unauthenticated mutating routes".
+    @router.post("/events", dependencies=[Depends(require_bento_token)])
     def receive_event(evt: BentoEvent) -> dict[str, Any]:
         if on_event is not None:
             on_event(evt)

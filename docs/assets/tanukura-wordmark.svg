@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1008" height="232" viewBox="0 0 1008 232" fill="none" color="#FBF4E8">
+  <title>Tanukura Wordmark</title>
+  <desc>Tanukura vector wordmark: git-branch tanuki tail and commit-node eye above the compact T-loop and geometric 'anukura' letterforms, with the k ascender splitting the lower rail. Zero font dependencies.</desc>
+  <rect id="background" x="0.0" y="0.0" width="1008.0" height="232.0" fill="#00000000" />
+  <defs>
+    <linearGradient id="wordmarkGround" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#D94832" />
+      <stop offset="0.55" stop-color="#C83622" />
+      <stop offset="1" stop-color="#AE2E1C" />
+    </linearGradient>
+    <linearGradient id="sealSheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.08" />
+      <stop offset="1" stop-color="#000000" stop-opacity="0.08" />
+    </linearGradient>
+    <filter id="stampEdge" x="-2%" y="-2%" width="104%" height="104%">
+      <feGaussianBlur stdDeviation="0.18" />
+    </filter>
+  </defs>
+
+  <g id="tail-rail" filter="url(#stampEdge)">
+    <path id="tail-rail-ground" fill="currentColor" fill-rule="evenodd" d="M 7.34 7.15 H 95.54 A 79.30 79.30 0 0 0 65.54 36.85 H 7.34 Z M 7.34 80.05 H 41.04 C 70.94 80.05, 86.04 55.05, 90.64 48.05 C 104.34 26.95, 134.24 7.15, 182.34 7.15 H 1000.66 V 36.85 H 264.44 C 273.34 44.35, 285.84 80.05, 323.54 80.05 H 584.34 V 109.85 H 320.84 C 250.54 109.85, 258.54 58.25, 216.64 45.55 A 41.30 41.30 0 1 1 148.04 45.55 C 106.14 58.25, 114.14 109.85, 43.84 109.85 H 7.34 Z M 164.74 68.55 A 17.60 17.60 0 1 0 199.94 68.55 A 17.60 17.60 0 1 0 164.74 68.55 Z M 658.34 80.05 H 1000.66 V 109.85 H 658.34 Z" />
+  </g>
+
+  <g id="wordmark" filter="url(#stampEdge)">
+    <g id="wordmark-ground" fill="url(#wordmarkGround)" fill-rule="evenodd">
+      <path id="glyph-t" d="M 165.99 121.65 H 199.29 V 146.28 A 41.05 41.05 0 1 1 165.99 146.28 Z M 165.39 183.80 A 17.25 17.25 0 1 0 199.89 183.80 A 17.25 17.25 0 1 0 165.39 183.80 Z" />
+      <path id="glyph-a-1" d="M 350.99 222.45 V 171.55 A 53.85 53.85 0 1 0 306.64 224.56 V 184.12 A 14.90 14.90 0 1 1 312.64 172.25 V 222.45 Z" />
+      <path id="glyph-n" d="M 373.79 222.25 V 163.75 A 45.55 45.55 0 0 1 464.89 163.75 V 222.25 H 427.04 V 163.75 A 7.70 7.70 0 0 0 411.64 163.75 V 222.25 Z" />
+      <path id="glyph-u-1" d="M 488.19 121.65 H 526.04 V 180.40 A 7.65 7.65 0 0 0 541.34 180.40 V 121.65 H 579.19 V 180.40 A 45.50 45.50 0 0 1 488.19 180.40 Z" />
+      <path id="glyph-k" d="M 602.41 80.05 H 640.24 V 222.45 H 602.41 Z M 660.14 120.20 H 699.69 L 680.94 158.45 L 708.69 222.45 H 666.64 L 642.84 158.25 Z" />
+      <path id="glyph-u-2" d="M 716.44 121.65 H 754.29 V 180.40 A 7.65 7.65 0 0 0 769.59 180.40 V 121.65 H 807.44 V 180.40 A 45.50 45.50 0 0 1 716.44 180.40 Z" />
+      <path id="glyph-r" d="M 830.89 222.25 V 164.00 A 45.80 45.80 0 0 1 886.99 119.37 V 160.91 A 10.60 10.60 0 0 0 868.94 168.45 V 222.25 Z" />
+      <path id="glyph-a-2" d="M 1000.66 222.45 V 171.55 A 53.85 53.85 0 1 0 956.31 224.56 V 184.12 A 14.90 14.90 0 1 1 962.31 172.25 V 222.45 Z" />
+    </g>
+    <path id="wordmark-sheen" fill="url(#sealSheen)" fill-rule="evenodd" d="M 165.99 121.65 H 199.29 V 146.28 A 41.05 41.05 0 1 1 165.99 146.28 Z M 165.39 183.80 A 17.25 17.25 0 1 0 199.89 183.80 A 17.25 17.25 0 1 0 165.39 183.80 Z M 350.99 222.45 V 171.55 A 53.85 53.85 0 1 0 306.64 224.56 V 184.12 A 14.90 14.90 0 1 1 312.64 172.25 V 222.45 Z M 373.79 222.25 V 163.75 A 45.55 45.55 0 0 1 464.89 163.75 V 222.25 H 427.04 V 163.75 A 7.70 7.70 0 0 0 411.64 163.75 V 222.25 Z M 488.19 121.65 H 526.04 V 180.40 A 7.65 7.65 0 0 0 541.34 180.40 V 121.65 H 579.19 V 180.40 A 45.50 45.50 0 0 1 488.19 180.40 Z M 602.41 80.05 H 640.24 V 222.45 H 602.41 Z M 660.14 120.20 H 699.69 L 680.94 158.45 L 708.69 222.45 H 666.64 L 642.84 158.25 Z M 716.44 121.65 H 754.29 V 180.40 A 7.65 7.65 0 0 0 769.59 180.40 V 121.65 H 807.44 V 180.40 A 45.50 45.50 0 0 1 716.44 180.40 Z M 830.89 222.25 V 164.00 A 45.80 45.80 0 0 1 886.99 119.37 V 160.91 A 10.60 10.60 0 0 0 868.94 168.45 V 222.25 Z M 1000.66 222.45 V 171.55 A 53.85 53.85 0 1 0 956.31 224.56 V 184.12 A 14.90 14.90 0 1 1 962.31 172.25 V 222.45 Z" />
+  </g>
+</svg>
