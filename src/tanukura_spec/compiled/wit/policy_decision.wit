@@ -1,0 +1,14 @@
+package tanukura:policy-decision@0.1.0;
+
+interface policy-decision-types {
+  record policy-decision {
+    decision: string,
+    policy-bundle-id: option<string>,
+    policy-bundle-sha256: option<string>,
+    reason-code: option<string>,
+    reason: option<string>,
+    rule-id: option<string>,
+    violated-rule-id: option<string>,
+    approval-token-id: option<string>,
+  }
+}

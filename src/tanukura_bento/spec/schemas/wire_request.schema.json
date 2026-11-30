@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "BentoContextMetadata": {
+      "additionalProperties": false,
+      "description": "Mandatory `_bento` context propagation envelope on tanukura-wire/v1 messages.",
+      "properties": {
+        "wire_version": {
+          "default": "1.0",
+          "minLength": 1,
+          "title": "Wire Version",
+          "type": "string"
+        },
+        "tenant_id": {
+          "default": "tnt_default",
+          "minLength": 1,
+          "title": "Tenant Id",
+          "type": "string"
+        },
+        "workspace_id": {
+          "default": "ws_local",
+          "minLength": 1,
+          "title": "Workspace Id",
+          "type": "string"
+        },
+        "workflow_run_id": {
+          "default": "",
+          "title": "Workflow Run Id",
+          "type": "string"
+        },
+        "parent_receipt_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Receipt Id"
+        },
+        "traceparent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Traceparent"
+        },
+        "deadline_epoch_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deadline Epoch Ms"
+        },
+        "idempotency_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Idempotency Key"
+        },
+        "taint_level": {
+          "$ref": "#/$defs/TaintLevel",
+          "default": "TRUSTED_USER"
+        },
+        "capability_token": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Capability Token"
+        },
+        "stream": {
+          "default": false,
+          "title": "Stream",
+          "type": "boolean"
+        }
+      },
+      "title": "BentoContextMetadata",
+      "type": "object"
+    },
+    "TaintLevel": {
+      "description": "Ordered 4-level security taint lattice.\n\nLattice ordering:\n    TRUSTED_SYSTEM < TRUSTED_USER < UNTRUSTED_INTERNAL < UNTRUSTED_EXTERNAL",
+      "enum": [
+        "TRUSTED_SYSTEM",
+        "TRUSTED_USER",
+        "UNTRUSTED_INTERNAL",
+        "UNTRUSTED_EXTERNAL"
+      ],
+      "title": "TaintLevel",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "JSON-RPC 2.0 request frame carrying `_bento` context metadata.",
+  "properties": {
+    "jsonrpc": {
+      "const": "2.0",
+      "default": "2.0",
+      "title": "Jsonrpc",
+      "type": "string"
+    },
+    "id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "integer"
+        }
+      ],
+      "title": "Id"
+    },
+    "method": {
+      "minLength": 1,
+      "title": "Method",
+      "type": "string"
+    },
+    "params": {
+      "additionalProperties": true,
+      "title": "Params",
+      "type": "object"
+    },
+    "_bento": {
+      "$ref": "#/$defs/BentoContextMetadata"
+    }
+  },
+  "required": [
+    "id",
+    "method",
+    "_bento"
+  ],
+  "title": "WireRequest",
+  "type": "object"
+}

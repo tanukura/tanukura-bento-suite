@@ -1,0 +1,314 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "VaultListModelsRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "filter_prefix": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filter Prefix"
+        }
+      },
+      "title": "VaultListModelsRequest",
+      "type": "object"
+    },
+    "VaultListModelsResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "models": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Models",
+          "type": "array"
+        }
+      },
+      "title": "VaultListModelsResponse",
+      "type": "object"
+    },
+    "VaultMapZeroCopyRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_uri": {
+          "minLength": 1,
+          "title": "Artifact Uri",
+          "type": "string"
+        },
+        "target_dir": {
+          "minLength": 1,
+          "title": "Target Dir",
+          "type": "string"
+        },
+        "link_mode": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "ntfs_hardlink",
+            "posix_reflink",
+            "apfs_clonefile"
+          ],
+          "title": "Link Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifact_uri",
+        "target_dir"
+      ],
+      "title": "VaultMapZeroCopyRequest",
+      "type": "object"
+    },
+    "VaultMapZeroCopyResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "mount_path": {
+          "minLength": 1,
+          "title": "Mount Path",
+          "type": "string"
+        },
+        "link_type": {
+          "minLength": 1,
+          "title": "Link Type",
+          "type": "string"
+        },
+        "bytes_saved": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Bytes Saved",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mount_path",
+        "link_type"
+      ],
+      "title": "VaultMapZeroCopyResponse",
+      "type": "object"
+    },
+    "VaultResolveArtifactRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "model_id": {
+          "minLength": 1,
+          "title": "Model Id",
+          "type": "string"
+        },
+        "quantization": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quantization"
+        }
+      },
+      "required": [
+        "model_id"
+      ],
+      "title": "VaultResolveArtifactRequest",
+      "type": "object"
+    },
+    "VaultResolveArtifactResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_uri": {
+          "minLength": 1,
+          "title": "Artifact Uri",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "format": {
+          "minLength": 1,
+          "title": "Format",
+          "type": "string"
+        },
+        "size_bytes": {
+          "minimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "artifact_uri",
+        "sha256",
+        "format",
+        "size_bytes"
+      ],
+      "title": "VaultResolveArtifactResponse",
+      "type": "object"
+    },
+    "VaultVerifyWeightRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_uri": {
+          "minLength": 1,
+          "title": "Artifact Uri",
+          "type": "string"
+        },
+        "expected_sha256": {
+          "title": "Expected Sha256",
+          "type": "string"
+        },
+        "target_runtime": {
+          "enum": [
+            "vllm",
+            "llamacpp",
+            "ollama"
+          ],
+          "title": "Target Runtime",
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifact_uri",
+        "expected_sha256",
+        "target_runtime"
+      ],
+      "title": "VaultVerifyWeightRequest",
+      "type": "object"
+    },
+    "VaultVerifyWeightResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "vault_id": {
+          "minLength": 1,
+          "title": "Vault Id",
+          "type": "string"
+        },
+        "verified_sha256": {
+          "title": "Verified Sha256",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "safetensors",
+            "gguf"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "mount_path": {
+          "minLength": 1,
+          "title": "Mount Path",
+          "type": "string"
+        },
+        "link_type": {
+          "enum": [
+            "ntfs_hardlink",
+            "posix_reflink",
+            "apfs_clonefile",
+            "posix_hardlink"
+          ],
+          "title": "Link Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "vault_id",
+        "verified_sha256",
+        "format",
+        "mount_path",
+        "link_type"
+      ],
+      "title": "VaultVerifyWeightResponse",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Canonical contract model for `tanukura.vault.v1`.",
+  "properties": {
+    "operation": {
+      "enum": [
+        "verify_weight",
+        "map_zero_copy",
+        "resolve_artifact",
+        "list_models"
+      ],
+      "title": "Operation",
+      "type": "string"
+    },
+    "request": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VaultVerifyWeightRequest"
+        },
+        {
+          "$ref": "#/$defs/VaultMapZeroCopyRequest"
+        },
+        {
+          "$ref": "#/$defs/VaultResolveArtifactRequest"
+        },
+        {
+          "$ref": "#/$defs/VaultListModelsRequest"
+        }
+      ],
+      "title": "Request"
+    },
+    "response": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VaultVerifyWeightResponse"
+        },
+        {
+          "$ref": "#/$defs/VaultMapZeroCopyResponse"
+        },
+        {
+          "$ref": "#/$defs/VaultResolveArtifactResponse"
+        },
+        {
+          "$ref": "#/$defs/VaultListModelsResponse"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Response"
+    },
+    "contract_id": {
+      "const": "tanukura.vault.v1",
+      "default": "tanukura.vault.v1",
+      "title": "Contract Id",
+      "type": "string"
+    },
+    "timeout_ms": {
+      "default": 30000,
+      "minimum": 1,
+      "title": "Timeout Ms",
+      "type": "integer"
+    },
+    "idempotent": {
+      "default": true,
+      "title": "Idempotent",
+      "type": "boolean"
+    },
+    "receipt_type": {
+      "const": "vault.weight_verified.v1",
+      "default": "vault.weight_verified.v1",
+      "title": "Receipt Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "operation",
+    "request"
+  ],
+  "title": "VaultPort",
+  "type": "object"
+}

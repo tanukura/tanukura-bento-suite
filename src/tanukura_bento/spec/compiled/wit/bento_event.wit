@@ -1,0 +1,12 @@
+package tanukura:bento-event@0.1.0;
+
+interface bento-event-types {
+  record bento-event {
+    id: option<string>,
+    topic: string,
+    source-app: string,
+    timestamp: option<string>,
+    payload: option<string>,
+    correlation-id: option<string>,
+  }
+}

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
-import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 from pydantic import BaseModel, Field
+
+from tanukura_bento.spec.manifest import BentoEvent
 
 BENTO_VERSION = "0.0.1"
 
@@ -33,10 +33,12 @@ def get_bento_home() -> Path:
     if override:
         p = Path(override).resolve()
     elif os.name == "nt":
-        base = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming")))
+        appdata = os.environ.get("APPDATA", "").strip()
+        base = Path(appdata) if appdata else (Path.home() / "AppData" / "Roaming")
         p = base / "tanukura" / "bento"
     else:
-        base = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
+        xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+        base = Path(xdg_data) if xdg_data else (Path.home() / ".local" / "share")
         p = base / "tanukura" / "bento"
     p.mkdir(parents=True, exist_ok=True)
     return p
@@ -78,12 +80,12 @@ class BentoPeerStatus(BaseModel):
     checked_at: str = Field(default_factory=utc_now_iso)
 
 
-class BentoEvent(BaseModel):
-    """Standardized cross-app event envelope shared over the local Bento Event Bus."""
-
-    id: str = Field(default_factory=lambda: f"evt_{uuid.uuid4().hex[:14]}")
-    topic: str  # dot-namespaced e.g. "model.verified", "pr.reviewed", "cluster.busy"
-    source_app: str  # app_id of producer
-    timestamp: str = Field(default_factory=utc_now_iso)
-    payload: dict[str, Any] = Field(default_factory=dict)
-    correlation_id: str = ""
+__all__ = [
+    "BENTO_PORTS",
+    "BENTO_VERSION",
+    "BentoAppManifest",
+    "BentoEvent",
+    "BentoPeerStatus",
+    "get_bento_home",
+    "utc_now_iso",
+]

@@ -1,0 +1,82 @@
+package tanukura:receipt-port@0.1.0;
+
+interface receipt-port-types {
+  variant request-value {
+    receipt-append-request(receipt-append-request),
+    receipt-verify-chain-request(receipt-verify-chain-request),
+    receipt-export-evidence-request(receipt-export-evidence-request),
+    receipt-anchor-batch-request(receipt-anchor-batch-request),
+  }
+
+  variant response-value {
+    receipt-append-response(receipt-append-response),
+    receipt-verify-chain-response(receipt-verify-chain-response),
+    receipt-export-evidence-response(receipt-export-evidence-response),
+    receipt-anchor-batch-response(receipt-anchor-batch-response),
+  }
+
+  record receipt-port {
+    operation: string,
+    request: request-value,
+    response: option<response-value>,
+    contract-id: option<string>,
+    timeout-ms: option<s64>,
+    idempotent: option<bool>,
+    receipt-type: option<string>,
+  }
+
+  record receipt-anchor-batch-request {
+    batch-id: string,
+    merkle-root: string,
+    last-seq: s64,
+  }
+
+  record receipt-anchor-batch-response {
+    anchored: bool,
+    anchor-id: string,
+    witness-uri: string,
+  }
+
+  record receipt-append-request {
+    actor: string,
+    inputs: string,
+    artifacts: option<string>,
+    governance: option<string>,
+    telemetry: option<string>,
+    worker-claim-jws: string,
+  }
+
+  record receipt-append-response {
+    receipt-id: string,
+    seq: s64,
+    prev-receipt-sha256: string,
+    batch-merkle-root: string,
+    merkle-inclusion-proof: option<list<string>>,
+    host-jws: string,
+  }
+
+  record receipt-export-evidence-request {
+    workflow-run-id: string,
+    format: option<string>,
+  }
+
+  record receipt-export-evidence-response {
+    receipt-count: s64,
+    bundle-sha256: string,
+    statements: option<list<string>>,
+  }
+
+  record receipt-verify-chain-request {
+    ledger-path: string,
+    trust-root-path: option<string>,
+    from-seq: option<s64>,
+  }
+
+  record receipt-verify-chain-response {
+    valid: bool,
+    verified-count: s64,
+    first-seq: s64,
+    last-seq: s64,
+    errors: option<list<string>>,
+  }
+}

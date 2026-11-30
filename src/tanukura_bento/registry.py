@@ -11,6 +11,7 @@ from pathlib import Path
 import httpx
 
 from tanukura_bento.manifest import BentoAppManifest, BentoPeerStatus, get_bento_home, utc_now_iso
+from tanukura_bento.storage.atomic import atomic_write_text
 
 
 def _pid_alive(pid: int) -> bool:
@@ -68,10 +69,8 @@ class BentoRegistry:
         return out
 
     def _write_raw(self, entries: dict[str, BentoAppManifest]) -> None:
-        tmp = self.path.with_suffix(".json.tmp")
         serialized = {k: v.model_dump() for k, v in sorted(entries.items())}
-        tmp.write_text(json.dumps(serialized, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(self.path)
+        atomic_write_text(self.path, json.dumps(serialized, indent=2) + "\n")
 
     def register(self, manifest: BentoAppManifest) -> BentoAppManifest:
         manifest.updated_at = utc_now_iso()
@@ -135,3 +134,18 @@ class BentoRegistry:
                 except Exception as exc:
                     results.append(BentoPeerStatus(manifest=m, online=False, error=str(exc)))
         return results
+
+
+def sync_compat_registry_snapshot(
+    bento_home: str | Path | None = None,
+    *,
+    registry: BentoRegistry | None = None,
+) -> Path:
+    """`compat_v0_bridge`: project a read-only `registry.json` snapshot under `bento_home`."""
+    home = Path(bento_home).resolve() if bento_home is not None else get_bento_home()
+    reg = registry or BentoRegistry(registry_path=home / "registry.json")
+    with reg._lock:
+        entries = reg._read_raw()
+        reg._write_raw(entries)
+    return reg.path
+

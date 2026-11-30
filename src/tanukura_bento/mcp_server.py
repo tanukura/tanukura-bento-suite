@@ -18,14 +18,17 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
+import os
 import sys
 import threading
 from pathlib import Path
 from typing import IO, Any
 
-from fastapi import APIRouter, FastAPI, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from tanukura_bento.auth import require_bento_token
 from tanukura_bento.code_puppy.catalog import (
     CARTRIDGE_BY_ID,
     CARTRIDGES,
@@ -39,6 +42,12 @@ from tanukura_bento.code_puppy.catalog import (
     set_cartridge_enabled,
 )
 from tanukura_bento.code_puppy.commands import dispatch_studio_subcommand
+from tanukura_bento.fastapi_kit import (
+    LOOPBACK_ORIGIN_REGEX,
+    is_allowed_loopback_host,
+    loopback_allowed_hosts,
+    loopback_allowed_origins,
+)
 from tanukura_bento.manifest import BENTO_VERSION
 from tanukura_bento.runtime import (
     RegisteredCartridgeTool,
@@ -50,8 +59,25 @@ from tanukura_bento.runtime import (
 
 SUPPORTED_MCP_VERSIONS: tuple[str, ...] = ("2025-03-26", "2024-11-05", "2025-06-18")
 DEFAULT_MCP_VERSION = "2024-11-05"
+MAX_FRAME_BYTES = 16 * 1024 * 1024
+BENTO_ERR_PROTOCOL_CORRUPTION = -32090
 
 LOADOUT_META_TOOL_NAME = "tanukura_bento_loadout"
+
+
+def _protocol_error_obj(message: str, req_id: Any = None) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {
+            "code": BENTO_ERR_PROTOCOL_CORRUPTION,
+            "message": message,
+            "data": {
+                "error_code": "BENTO_ERR_PROTOCOL_CORRUPTION",
+                "max_frame_bytes": MAX_FRAME_BYTES,
+            },
+        },
+    }
 
 _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
     "name": LOADOUT_META_TOOL_NAME,
@@ -493,14 +519,27 @@ def run_stdio_mcp_server(
 ) -> int:
     """Run the `tanukura-bento` MCP server over Stdio with live loadout file-watch notifications."""
     in_stream = stdin if stdin is not None else sys.stdin
-    out_stream = stdout if stdout is not None else sys.stdout
+    in_bytes_stream = getattr(in_stream, "buffer", None)
+    if in_bytes_stream is not None and not callable(getattr(in_bytes_stream, "readline", None)):
+        in_bytes_stream = None
 
-    if hasattr(in_stream, "reconfigure"):
-        with contextlib.suppress(Exception):
-            in_stream.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
-    if hasattr(out_stream, "reconfigure"):
-        with contextlib.suppress(Exception):
-            out_stream.reconfigure(encoding="utf-8", line_buffering=True)  # type: ignore[union-attr]
+    saved_stdout: IO[str] | None = None
+    protocol_fd: int | None = None
+    protocol_out: IO[bytes] | None = None
+    out_stream: IO[str] | None = None
+
+    if stdout is None:
+        # Isolate OS fd 1 so native C extensions / prints cannot corrupt the protocol stream.
+        saved_stdout = sys.stdout
+        protocol_fd = os.dup(1)
+        os.dup2(2, 1)
+        sys.stdout = sys.stderr
+        protocol_out = os.fdopen(protocol_fd, "wb", buffering=0, closefd=False)
+    else:
+        out_stream = stdout
+        if hasattr(out_stream, "reconfigure"):
+            with contextlib.suppress(Exception):
+                out_stream.reconfigure(encoding="utf-8", newline="\n", line_buffering=True)  # type: ignore[union-attr]
 
     dispatcher = BentoMCPDispatcher(puppy_home=puppy_home)
     write_lock = threading.Lock()
@@ -508,15 +547,68 @@ def run_stdio_mcp_server(
     initialized = threading.Event()
     use_content_length = False
 
-    def _send_obj(payload: dict[str, Any]) -> None:
+    def _send_obj(payload: dict[str, Any] | list[dict[str, Any]]) -> None:
         encoded = json.dumps(payload, ensure_ascii=False)
+        raw_bytes = encoded.encode("utf-8")
+        if len(raw_bytes) > MAX_FRAME_BYTES:
+            req_id = payload.get("id") if isinstance(payload, dict) else None
+            err_payload = _protocol_error_obj(
+                f"Outbound MCP frame exceeds {MAX_FRAME_BYTES} bytes ({len(raw_bytes)} bytes)",
+                req_id=req_id,
+            )
+            encoded = json.dumps(err_payload, ensure_ascii=False)
+            raw_bytes = encoded.encode("utf-8")
+
         with write_lock:
-            if use_content_length:
-                raw_bytes = encoded.encode("utf-8")
-                out_stream.write(f"Content-Length: {len(raw_bytes)}\r\n\r\n{encoded}")
-            else:
-                out_stream.write(encoded + "\n")
-            out_stream.flush()
+            if protocol_out is not None:
+                if use_content_length:
+                    hdr = f"Content-Length: {len(raw_bytes)}\r\n\r\n".encode("ascii")
+                    protocol_out.write(hdr + raw_bytes)
+                else:
+                    protocol_out.write(raw_bytes + b"\n")
+                protocol_out.flush()
+            elif out_stream is not None:
+                if use_content_length:
+                    out_stream.write(f"Content-Length: {len(raw_bytes)}\r\n\r\n{encoded}")
+                else:
+                    out_stream.write(encoded + "\n")
+                out_stream.flush()
+
+    def _read_line_bytes() -> tuple[bytes, bool]:
+        if in_bytes_stream is not None:
+            raw = in_bytes_stream.readline(MAX_FRAME_BYTES + 1)
+        else:
+            txt = in_stream.readline(MAX_FRAME_BYTES + 1)
+            raw = txt.encode("utf-8")
+        if not raw:
+            return b"", False
+        if len(raw) > MAX_FRAME_BYTES and not raw.endswith(b"\n"):
+            return raw, True
+        if len(raw.rstrip(b"\r\n")) > MAX_FRAME_BYTES:
+            return raw, True
+        return raw, False
+
+    def _read_exact_bytes(length: int) -> bytes:
+        if in_bytes_stream is not None:
+            chunks: list[bytes] = []
+            remaining = length
+            while remaining > 0:
+                chunk = in_bytes_stream.read(remaining)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            return b"".join(chunks)
+        chunks_txt: list[bytes] = []
+        total = 0
+        while total < length:
+            ch = in_stream.read(1)
+            if not ch:
+                break
+            b = ch.encode("utf-8")
+            chunks_txt.append(b)
+            total += len(b)
+        return b"".join(chunks_txt)
 
     last_token = [loadout_mtime_token(puppy_home)]
 
@@ -537,30 +629,74 @@ def run_stdio_mcp_server(
 
     try:
         while True:
-            line = in_stream.readline()
-            if not line:
+            raw_line, too_long = _read_line_bytes()
+            if too_long:
+                _send_obj(_protocol_error_obj(f"Incoming MCP frame exceeds {MAX_FRAME_BYTES} byte limit"))
                 break
-            stripped = line.strip()
-            if not stripped:
+            if not raw_line:
+                break
+            stripped_bytes = raw_line.strip()
+            if not stripped_bytes:
                 continue
 
             # Support both standard MCP newline-delimited JSON and LSP-style Content-Length framing
-            if stripped.lower().startswith("content-length:"):
+            lower_line = stripped_bytes.lower()
+            if lower_line.startswith((b"content-length:", b"content-type:")):
                 use_content_length = True
-                length = int(stripped.split(":", 1)[1].strip())
+                headers: dict[bytes, bytes] = {}
+                cur_line = stripped_bytes
+                header_count = 0
+                header_error = False
                 while True:
-                    hdr = in_stream.readline()
-                    if not hdr or not hdr.strip():
+                    header_count += 1
+                    if header_count > 64 or b":" not in cur_line:
+                        _send_obj(_protocol_error_obj("Malformed Content-Length framing header"))
+                        header_error = True
                         break
-                body_text = in_stream.read(length)
-                if not body_text:
+                    k, v = cur_line.split(b":", 1)
+                    headers[k.strip().lower()] = v.strip()
+                    nxt, nxt_too_long = _read_line_bytes()
+                    if nxt_too_long:
+                        _send_obj(_protocol_error_obj("Framing header line exceeds maximum size"))
+                        header_error = True
+                        break
+                    if not nxt or not nxt.strip():
+                        break
+                    cur_line = nxt.strip()
+                if header_error:
                     break
+                raw_len_bytes = headers.get(b"content-length")
+                if raw_len_bytes is None:
+                    _send_obj(_protocol_error_obj("Missing Content-Length header in framed message"))
+                    break
+                try:
+                    length = int(raw_len_bytes.decode("ascii"))
+                except (UnicodeDecodeError, ValueError):
+                    _send_obj(_protocol_error_obj(f"Invalid Content-Length header: {raw_len_bytes!r}"))
+                    break
+                if length < 0 or length > MAX_FRAME_BYTES:
+                    _send_obj(
+                        _protocol_error_obj(f"Content-Length {length} out of bounds (0..{MAX_FRAME_BYTES})")
+                    )
+                    break
+                body_bytes = _read_exact_bytes(length)
+                if len(body_bytes) != length:
+                    _send_obj(
+                        _protocol_error_obj(
+                            f"Truncated Content-Length frame: expected {length} bytes, got {len(body_bytes)}"
+                        )
+                    )
+                    break
+            elif use_content_length:
+                _send_obj(_protocol_error_obj("Protocol framing corruption: expected Content-Length header"))
+                break
             else:
-                body_text = stripped
+                body_bytes = stripped_bytes
 
             try:
+                body_text = body_bytes.decode("utf-8")
                 parsed = json.loads(body_text)
-            except json.JSONDecodeError as exc:
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 _send_obj(
                     {
                         "jsonrpc": "2.0",
@@ -587,7 +723,7 @@ def run_stdio_mcp_server(
                     pending_notifs.extend(notifs)
 
             if isinstance(parsed, list) and responses:
-                _send_obj(responses)  # type: ignore[arg-type]
+                _send_obj(responses)
             else:
                 for r in responses:
                     _send_obj(r)
@@ -595,6 +731,18 @@ def run_stdio_mcp_server(
                 _send_obj(n)
     finally:
         stop_event.set()
+        if protocol_out is not None:
+            with contextlib.suppress(Exception):
+                protocol_out.flush()
+            with contextlib.suppress(Exception):
+                protocol_out.close()
+        if protocol_fd is not None:
+            with contextlib.suppress(OSError):
+                os.dup2(protocol_fd, 1)
+            with contextlib.suppress(OSError):
+                os.close(protocol_fd)
+        if saved_stdout is not None:
+            sys.stdout = saved_stdout
 
     return 0
 
@@ -604,10 +752,31 @@ def mount_mcp_http_routes(app: FastAPI, *, puppy_home: Path | None = None) -> AP
     router = APIRouter(tags=["mcp"])
     dispatcher = BentoMCPDispatcher(puppy_home=puppy_home)
 
-    @router.post("/mcp")
+    @router.post("/mcp", dependencies=[Depends(require_bento_token)])
     async def handle_mcp_post(request: Request) -> Response:
+        raw_cl = request.headers.get("content-length")
+        if raw_cl is not None:
+            try:
+                if int(raw_cl) > MAX_FRAME_BYTES:
+                    return JSONResponse(
+                        _protocol_error_obj(f"MCP request exceeds {MAX_FRAME_BYTES} byte limit"),
+                        status_code=413,
+                    )
+            except ValueError:
+                return JSONResponse(
+                    _protocol_error_obj(f"Invalid Content-Length header: {raw_cl!r}"),
+                    status_code=400,
+                )
+
+        raw_body = await request.body()
+        if len(raw_body) > MAX_FRAME_BYTES:
+            return JSONResponse(
+                _protocol_error_obj(f"MCP request exceeds {MAX_FRAME_BYTES} byte limit ({len(raw_body)} bytes)"),
+                status_code=413,
+            )
+
         try:
-            payload = await request.json()
+            payload = json.loads(raw_body.decode("utf-8"))
         except Exception as exc:
             return JSONResponse(
                 {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Invalid JSON: {exc}"}},
@@ -650,8 +819,35 @@ def mount_mcp_http_routes(app: FastAPI, *, puppy_home: Path | None = None) -> AP
     return router
 
 
-def create_standalone_mcp_http_app(*, puppy_home: Path | None = None) -> FastAPI:
-    """Create a minimal FastAPI server hosting Streamable HTTP MCP at `/mcp`."""
+def create_standalone_mcp_http_app(
+    *,
+    puppy_home: Path | None = None,
+    host: str = "127.0.0.1",
+    port: int | None = None,
+) -> FastAPI:
+    """Create a hardened FastAPI server hosting Streamable HTTP MCP at `/mcp`."""
     app = FastAPI(title="Tanukura · Bento MCP Server", version=BENTO_VERSION)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=loopback_allowed_origins(host, port),
+        allow_origin_regex=LOOPBACK_ORIGIN_REGEX if port is None else None,
+        allow_credentials=True,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", "X-Bento-Token"],
+    )
+
+    pinned_hosts = loopback_allowed_hosts(host, port)
+
+    @app.middleware("http")
+    async def _pin_host_header(request: Request, call_next):
+        host_header = (request.headers.get("host") or "").lower()
+        if not is_allowed_loopback_host(
+            host_header,
+            pinned_hosts=pinned_hosts,
+            allow_any_port=(port is None),
+        ):
+            return JSONResponse({"detail": "untrusted Host header"}, status_code=403)
+        return await call_next(request)
+
     mount_mcp_http_routes(app, puppy_home=puppy_home)
     return app

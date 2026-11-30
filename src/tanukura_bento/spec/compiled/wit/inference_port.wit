@@ -1,0 +1,94 @@
+package tanukura:inference-port@0.1.0;
+
+interface inference-port-types {
+  variant request-value {
+    inference-complete-request(inference-complete-request),
+    inference-complete-stream-request(inference-complete-stream-request),
+    inference-embed-request(inference-embed-request),
+    inference-auto-yield-complete-request(inference-auto-yield-complete-request),
+    inference-spark-metrics-request(inference-spark-metrics-request),
+  }
+
+  variant response-value {
+    inference-complete-response(inference-complete-response),
+    inference-embed-response(inference-embed-response),
+    inference-auto-yield-complete-response(inference-auto-yield-complete-response),
+    inference-spark-metrics-response(inference-spark-metrics-response),
+  }
+
+  record inference-port {
+    operation: string,
+    request: request-value,
+    response: option<response-value>,
+    contract-id: option<string>,
+    timeout-ms: option<s64>,
+    idempotent: option<bool>,
+    receipt-type: option<string>,
+  }
+
+  record inference-auto-yield-complete-request {
+    model-sha256: string,
+    messages: list<string>,
+    checkpoint-id: option<string>,
+    auto-yield-cutoff-ms: option<s64>,
+    max-tokens: option<s64>,
+  }
+
+  record inference-auto-yield-complete-response {
+    output-text: string,
+    output-sha256: string,
+    yielded: bool,
+    checkpoint-id: option<string>,
+    tokens-in: option<s64>,
+    tokens-out: option<s64>,
+  }
+
+  record inference-complete-request {
+    model-sha256: string,
+    messages: list<string>,
+    temperature: option<f64>,
+    seed: option<s64>,
+    priority: option<string>,
+    max-tokens: option<s64>,
+  }
+
+  record inference-complete-response {
+    output-text: string,
+    output-sha256: string,
+    tokens-in: s64,
+    tokens-out: s64,
+    tok-per-sec: f64,
+    yielded-count: option<s64>,
+  }
+
+  record inference-complete-stream-request {
+    model-sha256: string,
+    messages: list<string>,
+    temperature: option<f64>,
+    seed: option<s64>,
+    priority: option<string>,
+    max-tokens: option<s64>,
+    %stream: option<bool>,
+  }
+
+  record inference-embed-request {
+    model-sha256: string,
+    texts: list<string>,
+  }
+
+  record inference-embed-response {
+    embeddings: list<list<string>>,
+    dimensions: s64,
+  }
+
+  record inference-spark-metrics-request {
+    include-history: option<bool>,
+  }
+
+  record inference-spark-metrics-response {
+    tok-per-sec: f64,
+    active-workers: s64,
+    gpu-memory-used-mb: f64,
+    cluster-busy: option<bool>,
+  }
+}

@@ -1,0 +1,446 @@
+"""pax's editor, wearing the Bento title bar with the drawer down the right-hand side.
+
+`BentoEditorMixin` deliberately does *not* define `frame()` or `paint()`. pax's own layout
+is what wraps a tall draft, scrolls it so the cursor stays on screen, opens the `/`
+completion popup, takes bracketed paste, and turns each keystroke into a few changed cells.
+A screen we draw ourselves cannot do any of that — painting the whole terminal from here is
+exactly what broke completion, scrolling and paste before.
+
+So the takeover is chrome only:
+
+- the title bar owns the terminal's **first** row. pax pins its frame to the bottom of the
+  alternate screen and fills the rows above it with the transcript, so a row handed to the
+  `panel` slot lands just above the editor, near the bottom of the screen. The takeover
+  therefore draws pax's transcript one row lower and stamps the wordmark over the row that
+  is left, after every paint;
+- while the drawer is out the screen splits. pax is told the chat's width — `output.size`
+  reports it, and `frame()` gets a console of that width for the length of one call — so its
+  transcript, draft and footer stay in the left pane, and the takeover stamps the gutter, the
+  divider and the drawer down the right-hand columns after every paint. Closing the drawer
+  hands pax the whole width back, which is a size change, so `render_diff` repaints the
+  screen and no glyph of the drawer survives;
+- on a terminal too narrow to split, the drawer falls back to pax's `panel` slot — the rows
+  pinned above the queue — where it always fits;
+- one key is ours: `Ctrl+D` on an empty prompt toggles the drawer, which is what the status
+  row has been promising all along. With text in the prompt it stays pax's forward delete;
+- the drawer's other chords are chords too: `alt+←`/`alt+→` narrow and widen it, and one
+  chord per section turns that section on or off. Plain `+`/`-` would be typed into the
+  prompt before any screen of ours saw them, so they resize nothing;
+- a screenshot on the clipboard is named in the status row, because Windows Terminal eats
+  `Ctrl+V` when there is no text to paste: `alt+v` is the chord that reaches pax's own
+  clipboard-image paste;
+- `held_pax_screen()` is the other seam: a Bento menu that takes the alternate screen for
+  itself holds pax's surface first, so pax clears and repaints the whole screen on its way
+  back instead of diffing onto whatever the scrollback was showing.
+
+Both seams are on this editor's own surface; pax's classes are untouched, and its painter
+still does the diffing. Everything else the user types, pastes, completes or cancels stays
+pax's.
+"""
+
+from __future__ import annotations
+
+import os
+import weakref
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
+from tanukura_tui.drawer import DRAWER_NARROW_KEYS, DRAWER_TOGGLE_KEY, DRAWER_WIDEN_KEYS, drawer_key
+from tanukura_tui.engine import ANIM_FRAME_S, truncate_ansi_cells
+from tanukura_tui.gpu import GpuPanel
+from tanukura_tui.tokens import TokenPanel
+
+from tanukura_bento.code_puppy.chat_tui import ChatFrame, DrawerPanel
+from tanukura_bento.code_puppy.clipboard_image import clipboard_image_waiting
+from tanukura_bento.code_puppy.drawer_panels import PANEL_CHORDS, load_hidden_panels, save_hidden_panels
+from tanukura_bento.code_puppy.telemetry import gpu_samples, install_status_telemetry, token_reading
+from tanukura_bento.code_puppy.tensor_panel import PANEL_ID as TENSOR_PANEL, PANEL_TITLE as TENSOR_TITLE
+from tanukura_bento.code_puppy.tensor_panel import TEMP_UNIT_CHORD, TensorPanel  # tensor_feed-backed
+
+__all__ = [
+    "BentoEditorMixin",
+    "bento_editor_class",
+    "current_editor",
+    "current_frame",
+    "current_tensor_panel",
+    "held_pax_screen",
+    "install_tui_takeover",
+    "set_frame",
+]
+
+_SAVE_CURSOR = "\x1b7"
+_RESTORE_CURSOR = "\x1b8"
+"""DECSC/DECRC: the chrome stamps write over pax's cells, so the caret goes back where pax left it."""
+
+_CLIPBOARD_POLL_S = 0.5
+"""How often the clipboard is asked whether a screenshot is waiting; the probe never opens it."""
+
+_CLIPBOARD_HINT = "clipboard image · alt+v"
+
+_STATE: dict[str, Any] = {"frame": None, "editor": None, "tensor": None}
+
+
+def set_frame(frame: ChatFrame) -> None:
+    """Choose the frame whose drawer owns the right-hand column of every Bento editor."""
+    _STATE["frame"] = frame
+
+
+def current_frame() -> ChatFrame:
+    """The frame every Bento editor shares, created on first use, wired to the real telemetry."""
+    if _STATE["frame"] is None:
+        _STATE["frame"] = ChatFrame(
+            gpu=GpuPanel(),
+            gpu_source=gpu_samples,
+            tokens=TokenPanel(),
+            token_source=token_reading,
+            hidden=load_hidden_panels(),
+        )
+        # tanukura-tensor's cluster & local GPU section: reads the local status service, never ssh.
+        _STATE["tensor"] = TensorPanel()
+        _STATE["frame"].add_panel(DrawerPanel(TENSOR_PANEL, TENSOR_TITLE, _STATE["tensor"].render, render_at=_STATE["tensor"].render))
+    return _STATE["frame"]
+
+
+def current_tensor_panel() -> TensorPanel | None:
+    """The drawer's tensor section, once a frame exists (`/t tensor temp` updates it live)."""
+    return _STATE.get("tensor")
+
+
+def current_editor() -> Any | None:
+    """The Bento editor pax built last, while it is still alive; `None` before the first one."""
+    reference = _STATE["editor"]
+    return reference() if reference is not None else None
+
+
+@contextmanager
+def held_pax_screen() -> Iterator[None]:
+    """Step pax off the alternate screen while a menu of ours takes the terminal.
+
+    A menu that enters and leaves the alternate screen behind pax's back leaves pax believing
+    it still owns one: its next paint writes a diff onto the main screen, over whatever the
+    scrollback was showing, and the chrome lands on top of that. Holding the surface first
+    makes pax leave its screen and forget its last frame, so it clears and repaints everything
+    on its way back — the conversation where it was, the title bar back on row 1. This is what
+    pax's own menus do for themselves (`full_terminal`); a plugin command gets no such hold.
+    """
+    output = getattr(current_editor(), "output", None)
+    held = getattr(output, "held", None)
+    if not callable(held):
+        yield  # no live editor, or a surface that does not hold: nothing to step out of
+        return
+    with held():
+        yield
+
+
+class _NarrowConsole:
+    """The console pax's `frame()` sees while the drawer holds the right-hand side.
+
+    `frame()` reads `self.console.size` for the rows it builds, so a width is all it takes
+    for the draft to wrap and the cursor to scroll inside the left pane. Everything else —
+    `file`, and whatever else pax asks of its console — goes to the real one.
+    """
+
+    def __init__(self, console: Any, width: int) -> None:
+        object.__setattr__(self, "_console", console)
+        object.__setattr__(self, "_width", width)
+
+    @property
+    def size(self) -> tuple[int, int]:
+        console = object.__getattribute__(self, "_console")
+        return object.__getattribute__(self, "_width"), int(console.size[1])
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(object.__getattribute__(self, "_console"), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name.startswith("_"):
+            object.__setattr__(self, name, value)
+        else:
+            setattr(object.__getattribute__(self, "_console"), name, value)
+
+
+class BentoEditorMixin:
+    """Add the Bento title bar, drawer column and Ctrl+D to a `LivePrompt` without taking its screen away."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs["full_screen"] = True
+        super().__init__(**kwargs)
+        _STATE["editor"] = weakref.ref(self)
+        self.bento = current_frame()
+        self.output.full_screen = True
+        self._terminal = self.console  # the real console: pax may only ever see a narrowed size
+        self._pax_panel = getattr(self, "panel", None)
+        if callable(self._pax_panel):
+            self.panel = self._bento_panel
+        self._header_row = self._install_header_row()
+        self._install_frame_split()
+        self._pax_feed = getattr(self, "feed", None)
+        if callable(self._pax_feed):
+            self.feed = self._bento_feed
+            keys = getattr(self, "keys", None)
+            if getattr(keys, "feed", None) is not None:
+                keys.feed = self._bento_feed
+
+    # -- the panel slot ------------------------------------------------------
+
+    def _bento_panel(self, glyph: str) -> tuple[str, ...]:
+        """Bento's status row, then whatever pax wanted in its panel.
+
+        The drawer gets its own column whenever the screen can split; on a narrow terminal
+        it rides above the editor instead, where it always fits. `glyph` is pax's own
+        spinner frame: it goes straight back to pax's rows and is never drawn on Bento's,
+        which spins Tanukura's motif instead of a second spinner. The title bar stays out
+        unless the top row could not be taken for it, and the hint drops the `+/- width`
+        chords, which type as text here rather than resize anything.
+        """
+        pax_rows = tuple(self._pax_panel(glyph)) if self._pax_panel else ()
+        try:
+            width = self._terminal_size()[0]
+            if self._splits():
+                bento_rows = tuple(self.bento.status_rows(width))
+            else:
+                bento_rows = tuple(self.bento.panel_rows(width, title=not self._header_row))
+        except Exception:  # noqa: BLE001 - a pretty drawer is never worth a broken prompt
+            return pax_rows
+        return (*bento_rows, *pax_rows)
+
+    # -- the takeover's own cells -------------------------------------------
+
+    def _install_header_row(self) -> bool:
+        """Take the terminal's first row for the title bar; `False` when the surface cannot spare it.
+
+        pax draws the transcript into `frame.region(Rect(0, 0, width, bottom))` and pins its
+        own rows below that. Wrapping this editor's view to draw one row lower leaves row 1
+        blank, and wrapping this editor's `_paint` stamps the wordmark there — and the
+        drawer's column — once the diff has been written, so both survive scrolling,
+        resizes and full repaints alike.
+        """
+        output = self.output
+        paint = getattr(output, "_paint", None)
+        view = getattr(output, "view", None)
+        draw = getattr(view, "draw", None)
+        if not callable(paint) or not callable(draw) or getattr(output, "_bento_header", False):
+            return False
+
+        def draw_below_header(region: Any, focused: bool) -> None:
+            rect = region.rect
+            if rect.height > 1:
+                # The same kind of rect, one row down and one row shorter: row 1 is ours.
+                region = region.buffer.region(type(rect)(rect.x, rect.y + 1, rect.width, rect.height - 1))
+            draw(region, focused)
+
+        def paint_with_chrome(*, modes: bool = False) -> None:
+            paint(modes=modes)
+            self._stamp_chrome()
+
+        view.draw = draw_below_header
+        output._paint = paint_with_chrome
+        output._bento_header = True
+        return True
+
+    def _install_frame_split(self) -> bool:
+        """Let pax lay itself out in the chat's columns, without replacing `frame()`.
+
+        `frame()` builds its rows from `self.console.size`, so the wrapper hands pax a
+        console that reports the narrowed width for the length of one call: the draft wraps
+        and the cursor scrolls inside the left pane, and every row stays pax's own.
+        `output.size` is narrowed the same way, which is what makes the surface paint the
+        transcript into the left pane in the first place.
+        """
+        pax_frame = getattr(self, "frame", None)
+        if not callable(pax_frame):
+            return False
+
+        def frame_in_the_left_pane() -> tuple[str, ...]:
+            width, _ = self._bento_size()
+            if width >= self._terminal_size()[0]:
+                return pax_frame()
+            console, self.console = self.console, _NarrowConsole(self._terminal, width)
+            try:
+                return pax_frame()
+            finally:
+                self.console = console
+
+        self.frame = frame_in_the_left_pane
+        self.output.size = self._bento_size
+        return True
+
+    def _stamp_chrome(self) -> None:
+        """Restore the takeover's own cells after pax's diff: the title bar, then the drawer's column.
+
+        The stamps leave the terminal's cursor wherever the last cell was written — the drawer's
+        bottom-right corner, blinking there until the next frame — so the caret is saved before
+        them and restored after, back where pax drew it.
+        """
+        output = self.output
+        stream = getattr(output, "output", None)
+        if stream is None or not getattr(output, "_screen", False):
+            return  # inline panel: the launch banner already owns the top of the scrollback
+        payload = f"{_SAVE_CURSOR}{self._header_row_payload()}{self._column_payload()}{_RESTORE_CURSOR}"
+        stream.write(payload)
+        stream.flush()
+
+    def _header_row_payload(self) -> str:
+        """The title bar, positioned on the terminal's first row; empty when there is no row to take."""
+        try:
+            width = max(1, int(self._terminal.size[0]))
+            row = truncate_ansi_cells(self.bento.title_bar(width), width)
+        except Exception:  # noqa: BLE001 - a pretty header is never worth a broken prompt
+            return ""
+        return f"\x1b[?2026h\x1b[1;1H{row}\x1b[0m\x1b[K\x1b[?2026l"
+
+    def _column_payload(self) -> str:
+        """The drawer down the right-hand columns; empty while there is no column to draw."""
+        try:
+            width, rows = self._terminal_size()
+            if not self._splits():
+                return ""  # drawer closed, no title row to sit under, or terminal too narrow
+            split = self.bento.split_column(width, rows - 1)
+            if split is None:
+                return ""
+            left_width, lines = split
+        except Exception:  # noqa: BLE001 - a pretty drawer is never worth a broken prompt
+            return ""
+        payload = ["\x1b[?2026h"]
+        payload.extend(f"\x1b[{row + 2};{left_width + 1}H{line}\x1b[0m" for row, line in enumerate(lines))
+        payload.append("\x1b[?2026l")
+        return "".join(payload)
+
+    # -- the frame clock -----------------------------------------------------
+
+    def tick(self) -> float:
+        """Run pax's refresh loop on Tanukura's frame clock, not pax's idle one.
+
+        pax repaints once a second when nothing is happening (`IDLE_REPAINT`), which is why
+        anything counted in frames — the spinner, the drawer's Wagara canvas — crawled the
+        moment nobody typed. Keeping `_animated_at` fresh puts the editor on pax's animated
+        cadence, the short wait makes that cadence Tanukura's, and the chrome is stamped every
+        frame so the canvas moves even when pax's own rows are identical and it skips the diff.
+        A suspended editor stays pax's business: nothing of ours is on screen to animate.
+        """
+        if getattr(self, "_suspended", False):
+            return super().tick()
+        self._animated_at = self.clock()
+        wait = super().tick()
+        self._poll_clipboard()
+        self._stamp_chrome()
+        return min(wait, ANIM_FRAME_S)
+
+    def _poll_clipboard(self) -> None:
+        """Name the chord that attaches a copied screenshot, while one is waiting.
+
+        Windows Terminal pastes the clipboard's text itself and sends nothing at all for an
+        image, so `Ctrl+V` never reaches pax with a screenshot and the prompt stays empty.
+        `alt+v` does reach it, and pax's own clipboard-image paste runs on that — so the
+        status row says so instead of leaving the user to guess. The probe only asks whether
+        an image format is on the clipboard, which needs no clipboard lock and no decode.
+        """
+        now = self.clock()
+        if now - getattr(self, "_clipboard_polled_at", -_CLIPBOARD_POLL_S) < _CLIPBOARD_POLL_S:
+            return
+        self._clipboard_polled_at = now
+        waiting = clipboard_image_waiting()
+        if waiting != getattr(self, "_clipboard_waiting", False):
+            self._clipboard_waiting = waiting
+            self.bento.notice = _CLIPBOARD_HINT if waiting else ""
+
+    # -- geometry ------------------------------------------------------------
+
+    def _terminal_size(self) -> tuple[int, int]:
+        """The real terminal, `(width, rows)`, whatever pax's frame is being told."""
+        width, rows = self._terminal.size
+        return max(1, int(width)), max(1, int(rows))
+
+    def _splits(self) -> bool:
+        """Whether the drawer takes a column beside the chat, rather than the panel slot above it."""
+        width, _ = self._terminal_size()
+        return self._chat_width() < width
+
+    def _chat_width(self) -> int:
+        """Columns the chat keeps: the drawer's side is taken off while it is out."""
+        width, _ = self._terminal_size()
+        if not self._header_row:
+            return width  # no title row to sit under, so the drawer stays in the panel slot
+        return self.bento.split_width(width)
+
+    def _bento_size(self) -> tuple[int, int]:
+        """The size pax should lay itself out in: the chat's columns, the terminal's rows."""
+        width, rows = self._terminal_size()
+        try:
+            return self._chat_width(), rows
+        except Exception:  # noqa: BLE001 - a broken drawer is never worth a broken prompt
+            return width, rows
+
+    # -- keys ----------------------------------------------------------------
+
+    def _bento_feed(self, key: str, data: str = "") -> None:
+        """pax's key routing, with the drawer's chords taken out of it first.
+
+        pax's `Ctrl+D` deletes forward, and raises `EOFError` when there is nothing to delete,
+        which quits the session. That is a poor fit for a screen whose status row offers
+        `ctrl+d drawer`, so an empty prompt toggles the drawer instead. Anything typed into
+        the prompt keeps pax's forward delete.
+
+        The rest are chords the prompt has no use for: `alt+←`/`alt+→` resize the drawer, and
+        one chord per section turns that section on or off — the choice is remembered for the
+        next session. Plain `+`/`-` are left alone, because they are text.
+        """
+        if key == DRAWER_TOGGLE_KEY and not self._draft_text():
+            self.bento.drawer.toggle()
+            self.paint()
+            return
+        if key in (*DRAWER_NARROW_KEYS, *DRAWER_WIDEN_KEYS):
+            drawer_key(self.bento.drawer, key)
+            self.paint()
+            return
+        tensor = current_tensor_panel()
+        if key == TEMP_UNIT_CHORD and tensor is not None and TENSOR_PANEL not in self.bento.hidden:
+            tensor.toggle_unit()  # °C <-> °F, remembered in config.json
+            self.paint()
+            return
+        for chord, panel_id in PANEL_CHORDS:
+            if key == chord:
+                self.bento.toggle_panel(panel_id)
+                save_hidden_panels(self.bento.hidden)
+                self.paint()
+                return
+        if key == "paste" and not data and clipboard_image_waiting():
+            # Some terminals send an empty paste for a clipboard image instead of nothing at
+            # all. pax's own clipboard-image path is what attaches it, notices and all.
+            paste = getattr(self, "paste", None)
+            if callable(paste):
+                paste(None)
+                return
+        self._pax_feed(key, data)
+
+    def _draft_text(self) -> str:
+        """What the user has typed, as far as the editor will say."""
+        return getattr(getattr(self, "buffer", None), "text", "") or ""
+
+
+def bento_editor_class(base: type) -> type:
+    """`BentoEditorMixin` over `base`, so tests can drive it with a stand-in editor."""
+    return type("BentoEditor", (BentoEditorMixin, base), {"__module__": __name__})
+
+
+def install_tui_takeover(frame: ChatFrame | None = None) -> bool:
+    """Point pax's `Terminal` at the Bento editor; `False` when pax is not installed.
+
+    Set ``TANUKURA_NO_TUI_TAKEOVER`` to keep Code Puppy's own chat screen.
+    """
+    if os.environ.get("TANUKURA_NO_TUI_TAKEOVER"):
+        return False
+    install_status_telemetry()  # the drawer's token counters come from pax's own status row
+    if frame is not None:
+        set_frame(frame)
+    try:
+        from pydantic_ai_pax.ui.prompt import terminal as pax_terminal
+        from pydantic_ai_pax.ui.prompt.live_prompt import LivePrompt
+    except Exception:  # noqa: BLE001 - Code Puppy's own runtime may be absent
+        return False
+    base = getattr(pax_terminal, "LivePrompt", LivePrompt)
+    if issubclass(base, BentoEditorMixin):
+        return False
+    pax_terminal.LivePrompt = bento_editor_class(base)
+    return True

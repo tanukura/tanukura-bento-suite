@@ -1,0 +1,364 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "PolicyBrokerSecretRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "cartridge_id": {
+          "minLength": 1,
+          "title": "Cartridge Id",
+          "type": "string"
+        },
+        "scope": {
+          "minLength": 1,
+          "title": "Scope",
+          "type": "string"
+        },
+        "purpose": {
+          "default": "",
+          "title": "Purpose",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cartridge_id",
+        "scope"
+      ],
+      "title": "PolicyBrokerSecretRequest",
+      "type": "object"
+    },
+    "PolicyBrokerSecretResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "granted": {
+          "title": "Granted",
+          "type": "boolean"
+        },
+        "secret_ref": {
+          "minLength": 1,
+          "title": "Secret Ref",
+          "type": "string"
+        },
+        "expires_epoch_ms": {
+          "minimum": 0,
+          "title": "Expires Epoch Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "granted",
+        "secret_ref",
+        "expires_epoch_ms"
+      ],
+      "title": "PolicyBrokerSecretResponse",
+      "type": "object"
+    },
+    "PolicyCheckQuotaRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "cartridge_id": {
+          "minLength": 1,
+          "title": "Cartridge Id",
+          "type": "string"
+        },
+        "cost_estimate_usd": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Cost Estimate Usd",
+          "type": "number"
+        },
+        "gpu_vram_mb": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Gpu Vram Mb",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cartridge_id"
+      ],
+      "title": "PolicyCheckQuotaRequest",
+      "type": "object"
+    },
+    "PolicyCheckQuotaResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "within_quota": {
+          "title": "Within Quota",
+          "type": "boolean"
+        },
+        "remaining_usd_per_hour": {
+          "minimum": 0.0,
+          "title": "Remaining Usd Per Hour",
+          "type": "number"
+        },
+        "remaining_vram_mb": {
+          "minimum": 0,
+          "title": "Remaining Vram Mb",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "within_quota",
+        "remaining_usd_per_hour",
+        "remaining_vram_mb"
+      ],
+      "title": "PolicyCheckQuotaResponse",
+      "type": "object"
+    },
+    "PolicyDecision": {
+      "additionalProperties": false,
+      "description": "Result returned by `PolicyPort.evaluate`.",
+      "properties": {
+        "decision": {
+          "enum": [
+            "ALLOW",
+            "DENY",
+            "ALLOW_WITH_APPROVAL"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "policy_bundle_id": {
+          "default": "",
+          "title": "Policy Bundle Id",
+          "type": "string"
+        },
+        "policy_bundle_sha256": {
+          "default": "",
+          "title": "Policy Bundle Sha256",
+          "type": "string"
+        },
+        "reason_code": {
+          "default": "",
+          "title": "Reason Code",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "rule_id": {
+          "default": "",
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "violated_rule_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Violated Rule Id"
+        },
+        "approval_token_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approval Token Id"
+        }
+      },
+      "required": [
+        "decision"
+      ],
+      "title": "PolicyDecision",
+      "type": "object"
+    },
+    "PolicyEvaluateRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "cartridge_id": {
+          "minLength": 1,
+          "title": "Cartridge Id",
+          "type": "string"
+        },
+        "operation": {
+          "minLength": 1,
+          "title": "Operation",
+          "type": "string"
+        },
+        "target_resource": {
+          "minLength": 1,
+          "title": "Target Resource",
+          "type": "string"
+        },
+        "taint_level": {
+          "$ref": "#/$defs/TaintLevel",
+          "default": "TRUSTED_USER"
+        },
+        "cost_estimate_usd": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Cost Estimate Usd",
+          "type": "number"
+        }
+      },
+      "required": [
+        "cartridge_id",
+        "operation",
+        "target_resource"
+      ],
+      "title": "PolicyEvaluateRequest",
+      "type": "object"
+    },
+    "PolicyRequestApprovalRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "cartridge_id": {
+          "minLength": 1,
+          "title": "Cartridge Id",
+          "type": "string"
+        },
+        "operation": {
+          "minLength": 1,
+          "title": "Operation",
+          "type": "string"
+        },
+        "params_sha256": {
+          "title": "Params Sha256",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cartridge_id",
+        "operation",
+        "params_sha256"
+      ],
+      "title": "PolicyRequestApprovalRequest",
+      "type": "object"
+    },
+    "PolicyRequestApprovalResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "approval_request_id": {
+          "minLength": 1,
+          "title": "Approval Request Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "PENDING_APPROVAL",
+            "APPROVED",
+            "DENIED"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "approval_request_id",
+        "status"
+      ],
+      "title": "PolicyRequestApprovalResponse",
+      "type": "object"
+    },
+    "TaintLevel": {
+      "description": "Ordered 4-level security taint lattice.\n\nLattice ordering:\n    TRUSTED_SYSTEM < TRUSTED_USER < UNTRUSTED_INTERNAL < UNTRUSTED_EXTERNAL",
+      "enum": [
+        "TRUSTED_SYSTEM",
+        "TRUSTED_USER",
+        "UNTRUSTED_INTERNAL",
+        "UNTRUSTED_EXTERNAL"
+      ],
+      "title": "TaintLevel",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Canonical contract model for `tanukura.policy.v1`.",
+  "properties": {
+    "operation": {
+      "enum": [
+        "evaluate",
+        "broker_secret",
+        "request_approval",
+        "check_quota"
+      ],
+      "title": "Operation",
+      "type": "string"
+    },
+    "request": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyEvaluateRequest"
+        },
+        {
+          "$ref": "#/$defs/PolicyBrokerSecretRequest"
+        },
+        {
+          "$ref": "#/$defs/PolicyRequestApprovalRequest"
+        },
+        {
+          "$ref": "#/$defs/PolicyCheckQuotaRequest"
+        }
+      ],
+      "title": "Request"
+    },
+    "response": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyDecision"
+        },
+        {
+          "$ref": "#/$defs/PolicyBrokerSecretResponse"
+        },
+        {
+          "$ref": "#/$defs/PolicyRequestApprovalResponse"
+        },
+        {
+          "$ref": "#/$defs/PolicyCheckQuotaResponse"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Response"
+    },
+    "contract_id": {
+      "const": "tanukura.policy.v1",
+      "default": "tanukura.policy.v1",
+      "title": "Contract Id",
+      "type": "string"
+    },
+    "timeout_ms": {
+      "default": 50,
+      "minimum": 1,
+      "title": "Timeout Ms",
+      "type": "integer"
+    },
+    "idempotent": {
+      "default": true,
+      "title": "Idempotent",
+      "type": "boolean"
+    },
+    "receipt_type": {
+      "const": "ExecutionReceipt.governance",
+      "default": "ExecutionReceipt.governance",
+      "title": "Receipt Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "operation",
+    "request"
+  ],
+  "title": "PolicyPort",
+  "type": "object"
+}

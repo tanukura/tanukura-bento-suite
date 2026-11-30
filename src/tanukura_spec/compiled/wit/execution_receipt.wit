@@ -1,0 +1,117 @@
+package tanukura:execution-receipt@0.1.0;
+
+interface execution-receipt-types {
+  record execution-receipt {
+    %type: option<string>,
+    subject: option<list<in-toto-subject>>,
+    predicate-type: option<string>,
+    predicate: option<execution-receipt-predicate>,
+    signatures: option<receipt-signatures>,
+    receipt-id: option<string>,
+    seq: option<s64>,
+    cartridge-id: option<string>,
+    capability: option<string>,
+    input-sha256: option<string>,
+    output-sha256: option<string>,
+    prev-receipt-sha256: option<string>,
+    batch-merkle-root: option<string>,
+    merkle-inclusion-proof: option<list<string>>,
+    host-attestation: option<string>,
+    timestamp: option<string>,
+    hlc: option<hlc-stamp>,
+    taint-level: option<string>,
+    policy-decision: option<string>,
+  }
+
+  record execution-receipt-predicate {
+    receipt-id: option<string>,
+    ledger-instance-uuid: option<string>,
+    tenant-id: option<string>,
+    workspace-id: option<string>,
+    workflow-run-id: option<string>,
+    parent-receipt-id: option<string>,
+    seq: option<s64>,
+    prev-receipt-sha256: option<string>,
+    decision: option<string>,
+    timestamp: option<string>,
+    hlc: option<hlc-stamp>,
+    cartridge-id: option<string>,
+    capability: option<string>,
+    operation: option<string>,
+    input-sha256: option<string>,
+    output-sha256: option<string>,
+    actor: option<receipt-actor>,
+    inputs: option<receipt-inputs>,
+    artifacts: option<receipt-artifacts>,
+    governance: option<receipt-governance>,
+    telemetry: option<receipt-telemetry>,
+    merkle-batch: option<receipt-merkle-batch>,
+  }
+
+  record hlc-stamp {
+    wall-epoch-ms: s64,
+    logical: option<s64>,
+    boot-epoch: option<s64>,
+    clock-skew-ms: option<s64>,
+  }
+
+  record in-toto-subject {
+    name: string,
+    digest: string,
+  }
+
+  record receipt-actor {
+    principal-hash: option<string>,
+    spiffe-id: option<string>,
+    cartridge-id: string,
+    cartridge-version: option<string>,
+    cartridge-digest: option<string>,
+  }
+
+  record receipt-artifacts {
+    model-id: option<string>,
+    model-sha256: option<string>,
+    sandbox-profile: option<string>,
+    output-sha256: option<string>,
+  }
+
+  record receipt-governance {
+    policy-engine: option<string>,
+    policy-bundle-id: option<string>,
+    policy-bundle-sha256: option<string>,
+    policy-decision: option<string>,
+    human-approval-jws-thumbprint: option<string>,
+    eval-status: option<string>,
+  }
+
+  record receipt-inputs {
+    operation: string,
+    input-sha256: string,
+    taint-level: option<string>,
+    idempotency-key: option<string>,
+  }
+
+  record receipt-merkle-batch {
+    batch-id: string,
+    batch-merkle-root: string,
+    merkle-inclusion-proof: option<list<string>>,
+  }
+
+  record receipt-signatures {
+    worker-claim: option<signature-entry>,
+    host-attestation: signature-entry,
+  }
+
+  record receipt-telemetry {
+    duration-ms: option<s64>,
+    tokens-in: option<s64>,
+    tokens-out: option<s64>,
+    estimated-cost-usd: option<f64>,
+  }
+
+  record signature-entry {
+    alg: option<string>,
+    kid: string,
+    jws: string,
+  }
+}

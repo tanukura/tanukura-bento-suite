@@ -1,0 +1,71 @@
+syntax = "proto3";
+
+package drift_port;
+
+message DriftPort {
+  string operation = 1;
+  oneof request_value {
+    DriftScanUpstreamRequest request_drift_scan_upstream_request = 2;
+    DriftTriageSurfaceRequest request_drift_triage_surface_request = 3;
+    DriftStageParitySyncRequest request_drift_stage_parity_sync_request = 4;
+    DriftScanScienceFeedRequest request_drift_scan_science_feed_request = 5;
+  }
+  oneof response_value {
+    DriftScanUpstreamResponse response_drift_scan_upstream_response = 6;
+    DriftTriageSurfaceResponse response_drift_triage_surface_response = 7;
+    DriftStageParitySyncResponse response_drift_stage_parity_sync_response = 8;
+    DriftScanScienceFeedResponse response_drift_scan_science_feed_response = 9;
+  }
+  optional string contract_id = 10;
+  optional int64 timeout_ms = 11;
+  optional bool idempotent = 12;
+  optional string receipt_type = 13;
+}
+
+message DriftScanScienceFeedRequest {
+  string feed_url = 1;
+  optional int64 max_items = 2;
+}
+
+message DriftScanScienceFeedResponse {
+  repeated string new_papers = 1;
+  int64 scanned_count = 2;
+}
+
+message DriftScanUpstreamRequest {
+  string stream_id = 1;
+  string upstream_repo = 2;
+  string base_sha = 3;
+  string head_sha = 4;
+  repeated string watched_paths = 5;
+}
+
+message DriftScanUpstreamResponse {
+  string drift_severity = 1;
+  repeated string breaking_symbols = 2;
+  optional string worktree_branch = 3;
+  optional bool eval_gate_required = 4;
+}
+
+message DriftStageParitySyncRequest {
+  string stream_id = 1;
+  string head_sha = 2;
+  string target_branch = 3;
+}
+
+message DriftStageParitySyncResponse {
+  string worktree_branch = 1;
+  bool tests_passed = 2;
+  string parity_sha256 = 3;
+}
+
+message DriftTriageSurfaceRequest {
+  string stream_id = 1;
+  repeated string changed_symbols = 2;
+}
+
+message DriftTriageSurfaceResponse {
+  string drift_severity = 1;
+  repeated string affected_cartridges = 2;
+  string recommended_action = 3;
+}

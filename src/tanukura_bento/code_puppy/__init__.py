@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from tanukura_bento.code_puppy.bento_ui import (
     CANVAS_CIRCLE_GREY,
     CANVAS_CIRCLE_NEAR_BLACK,
@@ -55,16 +57,24 @@ from tanukura_bento.code_puppy.catalog import (
     default_config,
     delete_custom_preset,
     delete_custom_theme,
+    detect_code_puppy_target_version,
     get_cartridge_stats,
+    get_pax_workspaces_dir,
+    get_puppy_runtime_state_dir,
     get_suite_token_summary,
+    is_code_puppy_v1,
     list_all_themes,
     list_look_styles,
     list_ordered_presets,
+    list_pax_workspaces,
     list_wagara_backgrounds,
     load_config,
     probe_bento_services,
+    read_recent_bento_events,
+    reload_active_puppy_agent,
     reorder_preset,
     resolve_cartridge_id,
+    resolve_pax_workspace_registry_dir,
     save_config,
     set_active_background_style,
     set_active_theme,
@@ -99,6 +109,7 @@ from tanukura_bento.code_puppy.tui import (
     render_cartridge_preview,
     render_platform_preview,
     run_control_center_flow,
+    run_control_center_tui,
     run_theme_studio_screen,
 )
 
@@ -132,7 +143,9 @@ __all__ = [
     "CartridgeSpec",
     "LookStyleSpec",
     "SubcommandSpec",
+    "TanukuraBentoPlugin",
     "TanukuraCompleter",
+    "TanukuraPluginSettings",
     "WagaraBackgroundSpec",
     "apply_canvas_circle_pattern",
     "apply_loadout_preset",
@@ -144,6 +157,7 @@ __all__ = [
     "default_config",
     "delete_custom_preset",
     "delete_custom_theme",
+    "detect_code_puppy_target_version",
     "format_branded_heading",
     "format_fixed_footer_bar",
     "format_footer_instructions",
@@ -154,17 +168,24 @@ __all__ = [
     "get_active_look_style",
     "get_active_theme",
     "get_cartridge_stats",
+    "get_pax_workspaces_dir",
+    "get_pending_reload_count",
+    "get_puppy_runtime_state_dir",
     "get_suite_token_summary",
     "handle_tanukura_command",
     "install_into_code_puppy",
     "interactive_tanukura_control_center",
+    "is_code_puppy_v1",
     "list_all_themes",
     "list_look_styles",
     "list_ordered_presets",
+    "list_pax_workspaces",
     "list_wagara_backgrounds",
     "load_config",
     "probe_bento_services",
+    "read_recent_bento_events",
     "register_code_puppy_plugin",
+    "reload_active_puppy_agent",
     "render_appearance_bento_card",
     "render_bento_header_box",
     "render_cartridge_preview",
@@ -175,7 +196,9 @@ __all__ = [
     "render_section_container_box",
     "reorder_preset",
     "resolve_cartridge_id",
+    "resolve_pax_workspace_registry_dir",
     "run_control_center_flow",
+    "run_control_center_tui",
     "run_theme_studio_screen",
     "save_config",
     "seigaiha_circle_glyph",
@@ -191,3 +214,19 @@ __all__ = [
     "update_suite_setting",
     "visual_cell_width",
 ]
+
+_PAX_SYMBOLS = frozenset({"TanukuraBentoPlugin", "TanukuraPluginSettings", "get_pending_reload_count"})
+
+
+def __getattr__(name: str) -> Any:
+    """Resolve the Pax-backed symbols on first access.
+
+    `pydantic_ai_pax` is optional and hosts put it on `sys.path` at runtime, so importing
+    `pax_plugin` here would freeze its no-Pax fallback base class into `sys.modules` before
+    the real `pydantic_ai_pax.plugins.Plugin` is importable.
+    """
+    if name in _PAX_SYMBOLS:
+        from tanukura_bento.code_puppy import pax_plugin
+
+        return getattr(pax_plugin, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

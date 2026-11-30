@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
-import os
+import ntpath
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from tanukura_bento.auth import require_bento_token
 from tanukura_bento.bus import BentoEventBus
-from tanukura_bento.fastapi_kit import bento_lifespan, create_bento_router
+from tanukura_bento.fastapi_kit import (
+    bento_lifespan,
+    create_bento_router,
+    is_allowed_loopback_host,
+    loopback_allowed_hosts,
+    loopback_allowed_origins,
+)
 from tanukura_bento.governance import (
     BentoHubStore,
     IdeaItem,
@@ -26,9 +33,9 @@ from tanukura_bento.governance import (
     SignalItem,
     SignalStatus,
 )
-from tanukura_bento.manifest import BENTO_PORTS, BENTO_VERSION, BentoAppManifest, BentoEvent
+from tanukura_bento.manifest import BENTO_PORTS, BENTO_VERSION, BentoAppManifest, BentoEvent, get_bento_home
 from tanukura_bento.node_doctor import run_cluster_doctor
-from tanukura_bento.registry import BentoRegistry
+from tanukura_bento.registry import BentoRegistry, sync_compat_registry_snapshot
 
 DEFAULT_HUB_PORT = BENTO_PORTS["bento-hub"]
 WEB_DIST_DIR = Path(__file__).resolve().parent / "web_dist"
@@ -56,22 +63,12 @@ def _allowed_origins(host: str, port: int) -> list[str]:
     any web page the user has open read hub state and drive hub mutations. The
     dashboard is served from the hub's own origin, so no wildcard is needed.
     """
-    origins: list[str] = []
-    for loopback in dict.fromkeys((host, "127.0.0.1", "localhost")):
-        origin = f"http://{loopback}:{port}"
-        if origin not in origins:
-            origins.append(origin)
-    extra = os.environ.get("BENTO_ALLOWED_ORIGINS", "")
-    origins.extend(o.strip() for o in extra.split(",") if o.strip())
-    return origins
+    return loopback_allowed_origins(host, port)
 
 
 def _allowed_hosts(host: str, port: int) -> set[str]:
     """`Host` header allowlist -- blocks DNS rebinding (`Host: evil.com`)."""
-    hosts = {f"{host}:{port}", f"127.0.0.1:{port}", f"localhost:{port}"}
-    extra = os.environ.get("BENTO_ALLOWED_HOSTS", "")
-    hosts.update(h.strip().lower() for h in extra.split(",") if h.strip())
-    return hosts
+    return loopback_allowed_hosts(host, port)
 
 
 def build_hub_manifest(host: str = "127.0.0.1", port: int = DEFAULT_HUB_PORT) -> BentoAppManifest:
@@ -98,11 +95,15 @@ def create_hub_app(
     host: str = "127.0.0.1",
     port: int = DEFAULT_HUB_PORT,
     register_bento: bool = True,
+    bento_home: str | Path | None = None,
+    supervisor: Any = None,
 ) -> FastAPI:
-    db = store or BentoHubStore()
-    reg = registry or BentoRegistry()
-    bus = event_bus or BentoEventBus(registry=reg)
+    home = Path(bento_home).resolve() if bento_home is not None else get_bento_home()
+    db = store or BentoHubStore(db_path=(home / "control" / "hub.db") if bento_home is not None else None)
+    reg = registry or BentoRegistry(registry_path=home / "registry.json")
+    bus = event_bus or BentoEventBus(db_path=home / "events.db", registry=reg)
     manifest = build_hub_manifest(host=host, port=port)
+    sync_compat_registry_snapshot(home, registry=reg)
 
     @asynccontextmanager
     async def lifespan(app_inst: FastAPI):
@@ -113,6 +114,7 @@ def create_hub_app(
             yield
 
     app = FastAPI(title="Tanukura Bento Hub", version=BENTO_VERSION, lifespan=lifespan)
+    app.state.bento_home = home
     app.state.store = db
     app.state.registry = reg
     app.state.event_bus = bus
@@ -122,7 +124,7 @@ def create_hub_app(
         CORSMiddleware,
         allow_origins=_allowed_origins(host, port),
         allow_credentials=True,
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Content-Type", "X-Bento-Token"],
     )
 
@@ -132,10 +134,37 @@ def create_hub_app(
 
     @app.middleware("http")
     async def _pin_host_header(request: Request, call_next):
-        host_header = (request.headers.get("host") or "").lower()
-        if host_header not in pinned_hosts:
+        host_header = (request.headers.get("host") or "").strip().lower()
+        if not is_allowed_loopback_host(host_header, pinned_hosts=pinned_hosts):
             return JSONResponse({"detail": "untrusted Host header"}, status_code=403)
         return await call_next(request)
+
+    mount_hub_routes(
+        app,
+        store=db,
+        registry=reg,
+        event_bus=bus,
+        manifest=manifest,
+        supervisor=supervisor,
+        bento_home=home,
+    )
+    return app
+
+
+def mount_hub_routes(
+    app: FastAPI,
+    *,
+    store: BentoHubStore,
+    registry: BentoRegistry,
+    event_bus: BentoEventBus,
+    manifest: BentoAppManifest,
+    supervisor: Any = None,
+    bento_home: Path | None = None,
+) -> None:
+    """Mount canonical `/api/bento/*`, `/api/hub/*`, `/mcp`, `/c/*` Strangler proxy, & SPA."""
+    db = store
+    reg = registry
+    bus = event_bus
 
     # Dogfooding: Bento Hub mounts its own canonical /api/bento/* SDK router and reacts to live peer pushes!
     received_push_events: list[dict[str, Any]] = []
@@ -145,6 +174,29 @@ def create_hub_app(
         received_push_events.append(evt.model_dump())
         if len(received_push_events) > 100:
             del received_push_events[:-100]
+
+        eff_home = Path(bento_home).resolve() if bento_home is not None else get_bento_home()
+        if evt.topic == "benchmark.recorded" or evt.topic.startswith("inference.completed"):
+            try:
+                from tanukura_bento.telemetry import TelemetryStore, scrub_telemetry_value
+
+                p = scrub_telemetry_value(dict(evt.payload or {}))
+                node = str(p.get("node_id") or p.get("node_name") or p.get("node") or evt.source_app or "local")
+                model = str(p.get("model") or p.get("model_id") or evt.source_app or "")
+                dec = float(p.get("decode_tps") or p.get("decode_tok_s") or p.get("tok_per_sec") or p.get("tok_s") or 0.0)
+                pre = float(p.get("prefill_tps") or p.get("prefill_tok_s") or 0.0)
+                mem = float(p.get("memory_used_mb") or 0.0)
+                if dec >= 0.0 and pre >= 0.0:
+                    TelemetryStore(bento_home=eff_home).record_spark(
+                        node_name=node,
+                        model_id=model,
+                        decode_tok_s=dec,
+                        prefill_tok_s=pre,
+                        memory_used_mb=max(0.0, mem),
+                        payload=p,
+                    )
+            except Exception:
+                pass
 
         # Automated Cross-Product Risk Governance reactions to Stream Steward events
         if evt.topic == "stream.drift_detected":
@@ -184,7 +236,7 @@ def create_hub_app(
     def health() -> dict[str, Any]:
         return {"status": "ok", "app": "bento-hub", "version": BENTO_VERSION}
 
-    @app.post("/api/hub/nodes/doctor")
+    @app.post("/api/hub/nodes/doctor", dependencies=[Depends(require_bento_token)])
     def hub_nodes_doctor(payload: NodeDoctorPayload) -> dict[str, Any]:
         return run_cluster_doctor(
             hosts=payload.hosts,
@@ -231,7 +283,7 @@ def create_hub_app(
     def list_signals() -> list[dict[str, Any]]:
         return [s.model_dump() | {"combined_score": s.combined_score} for s in db.list_signals()]
 
-    @app.post("/api/hub/signals")
+    @app.post("/api/hub/signals", dependencies=[Depends(require_bento_token)])
     def upsert_signal(item: SignalItem) -> dict[str, Any]:
         saved = db.upsert_signal(item)
         bus.publish(
@@ -243,13 +295,13 @@ def create_hub_app(
         )
         return saved.model_dump() | {"combined_score": saved.combined_score}
 
-    @app.delete("/api/hub/signals/{signal_id}")
+    @app.delete("/api/hub/signals/{signal_id}", dependencies=[Depends(require_bento_token)])
     def delete_signal(signal_id: str) -> dict[str, Any]:
         if not db.delete_signal(signal_id):
             raise HTTPException(status_code=404, detail="Signal not found")
         return {"deleted": signal_id}
 
-    @app.post("/api/hub/signals/{signal_id}/promote-idea")
+    @app.post("/api/hub/signals/{signal_id}/promote-idea", dependencies=[Depends(require_bento_token)])
     def promote_signal_to_idea(signal_id: str) -> dict[str, Any]:
         sig = db.get_signal(signal_id)
         if not sig:
@@ -278,17 +330,17 @@ def create_hub_app(
     def list_ideas() -> list[dict[str, Any]]:
         return [i.model_dump() for i in db.list_ideas()]
 
-    @app.post("/api/hub/ideas")
+    @app.post("/api/hub/ideas", dependencies=[Depends(require_bento_token)])
     def upsert_idea(item: IdeaItem) -> dict[str, Any]:
         return db.upsert_idea(item).model_dump()
 
-    @app.delete("/api/hub/ideas/{idea_id}")
+    @app.delete("/api/hub/ideas/{idea_id}", dependencies=[Depends(require_bento_token)])
     def delete_idea(idea_id: str) -> dict[str, Any]:
         if not db.delete_idea(idea_id):
             raise HTTPException(status_code=404, detail="Idea not found")
         return {"deleted": idea_id}
 
-    @app.post("/api/hub/ideas/{idea_id}/compile")
+    @app.post("/api/hub/ideas/{idea_id}/compile", dependencies=[Depends(require_bento_token)])
     def compile_idea(idea_id: str) -> dict[str, Any]:
         idea = db.get_idea(idea_id)
         if not idea:
@@ -308,11 +360,11 @@ def create_hub_app(
     def list_knowledge() -> list[dict[str, Any]]:
         return [k.model_dump() for k in db.list_knowledge()]
 
-    @app.post("/api/hub/knowledge")
+    @app.post("/api/hub/knowledge", dependencies=[Depends(require_bento_token)])
     def upsert_knowledge(item: KnowledgeRecord) -> dict[str, Any]:
         return db.upsert_knowledge(item).model_dump()
 
-    @app.delete("/api/hub/knowledge/{kid}")
+    @app.delete("/api/hub/knowledge/{kid}", dependencies=[Depends(require_bento_token)])
     def delete_knowledge(kid: str) -> dict[str, Any]:
         if not db.delete_knowledge(kid):
             raise HTTPException(status_code=404, detail="Knowledge record not found")
@@ -323,7 +375,7 @@ def create_hub_app(
     def list_risks() -> list[dict[str, Any]]:
         return [r.model_dump() for r in db.list_risks()]
 
-    @app.post("/api/hub/risks")
+    @app.post("/api/hub/risks", dependencies=[Depends(require_bento_token)])
     def upsert_risk(item: RiskItem) -> dict[str, Any]:
         saved = db.upsert_risk(item)
         bus.publish(
@@ -335,7 +387,7 @@ def create_hub_app(
         )
         return saved.model_dump()
 
-    @app.delete("/api/hub/risks/{rid}")
+    @app.delete("/api/hub/risks/{rid}", dependencies=[Depends(require_bento_token)])
     def delete_risk(rid: str) -> dict[str, Any]:
         if not db.delete_risk(rid):
             raise HTTPException(status_code=404, detail="Risk not found")
@@ -346,40 +398,276 @@ def create_hub_app(
     def list_products() -> list[dict[str, Any]]:
         return [p.model_dump() for p in db.list_products()]
 
-    @app.post("/api/hub/products")
+    @app.post("/api/hub/products", dependencies=[Depends(require_bento_token)])
     def upsert_product(item: ProductTrack) -> dict[str, Any]:
         return db.upsert_product(item).model_dump()
 
     # --- Live Bento Event Bus Inspector & Publisher ---
     @app.get("/api/hub/events")
     def list_events(topic: str = "*", limit: int = 80) -> dict[str, Any]:
-        evts, last_seq = bus.list_events(since_seq=0, topic_pattern=topic, limit=limit)
-        return {"events": [e.model_dump() for e in reversed(evts)], "last_seq": last_seq}
+        from tanukura_bento.telemetry import scrub_telemetry_value
 
-    @app.post("/api/hub/events/publish")
+        evts, last_seq = bus.list_events(since_seq=0, topic_pattern=topic, limit=limit)
+        return scrub_telemetry_value({"events": [e.model_dump() for e in reversed(evts)], "last_seq": last_seq})
+
+    @app.post("/api/hub/events/publish", dependencies=[Depends(require_bento_token)])
     def publish_event(body: PublishEventPayload) -> dict[str, Any]:
         evt = bus.publish(body.topic, source_app=body.source_app, payload=body.payload, push_to_peers=True)
         return evt.model_dump()
+
+    # --- Live Observability & Console Snapshot (`WC-05`) ---
+    def _effective_home() -> Path:
+        return Path(bento_home).resolve() if bento_home is not None else get_bento_home()
+
+    def _safe_keys_metadata() -> dict[str, Any]:
+        from tanukura_bento.policy.secrets import DEFAULT_KEYRING_SERVICE, resolve_key_keep_vault
+
+        try:
+            vault = resolve_key_keep_vault(service=DEFAULT_KEYRING_SERVICE)
+        except Exception as exc:
+            return {
+                "service": DEFAULT_KEYRING_SERVICE,
+                "available": False,
+                "key_count": 0,
+                "key_names": [],
+                "native_backend": None,
+                "aead": None,
+                "vetted_aead": False,
+                "kdf": None,
+                "warnings": [str(exc)],
+            }
+        if vault is None:
+            return {
+                "service": DEFAULT_KEYRING_SERVICE,
+                "available": False,
+                "key_count": 0,
+                "key_names": [],
+                "native_backend": None,
+                "aead": None,
+                "vetted_aead": False,
+                "kdf": None,
+                "warnings": ["key-keep package unavailable"],
+            }
+        try:
+            desc = dict(vault.describe() or {})
+        except Exception as exc:
+            desc = {"warnings": [str(exc)]}
+        try:
+            names = sorted({str(k) for k in (vault.list_keys() or []) if str(k).strip()})
+        except Exception:
+            names = []
+        return {
+            "service": str(desc.get("service") or DEFAULT_KEYRING_SERVICE),
+            "available": True,
+            "key_count": len(names),
+            "key_names": names,
+            "native_backend": desc.get("native_backend"),
+            "aead": desc.get("aead"),
+            "vetted_aead": bool(desc.get("vetted_aead", False)),
+            "kdf": desc.get("kdf"),
+            "warnings": list(desc.get("warnings") or []),
+        }
+
+    def _safe_receipt_summaries(home: Path, limit: int) -> list[dict[str, Any]]:
+        if not (home / "receipts").is_dir():
+            return []
+        from tanukura_bento.receipts.ledger import ReceiptLedger
+        from tanukura_bento.telemetry import scrub_telemetry_value
+
+        ledger = ReceiptLedger(bento_home=home)
+        try:
+            items = ledger.list_receipts(limit=max(1, min(200, int(limit))))
+        finally:
+            ledger.close()
+        out: list[dict[str, Any]] = []
+        for rcpt in items:
+            pred = rcpt.predicate
+            out.append(
+                scrub_telemetry_value(
+                    {
+                        "seq": rcpt.seq,
+                        "receipt_id": rcpt.receipt_id,
+                        "cartridge_id": getattr(pred, "cartridge_id", "") if pred is not None else "",
+                        "capability": getattr(pred, "capability", "") if pred is not None else "",
+                        "status": getattr(pred, "status", "OK") if pred is not None else "OK",
+                        "decision": getattr(pred, "decision", "ALLOW") if pred is not None else "ALLOW",
+                        "batch_id": rcpt.batch_id,
+                        "merkle_root": rcpt.batch_merkle_root,
+                        "receipt_sha256": rcpt.receipt_sha256,
+                        "timestamp": getattr(pred, "timestamp", "") if pred is not None else "",
+                    }
+                )
+            )
+        return out
+
+    def _safe_runtime_workers(home: Path) -> list[dict[str, Any]]:
+        import contextlib
+
+        from tanukura_bento.storage.sqlite_kit import open_strict_sqlite
+
+        db_path = home / "state" / "runtime_registry.db"
+        if not db_path.is_file():
+            return []
+        with contextlib.suppress(Exception):
+            with contextlib.closing(open_strict_sqlite(db_path, synchronous="NORMAL", read_only=True)) as conn:
+                cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(workers)").fetchall()}
+                if not cols:
+                    return []
+                rows = conn.execute("SELECT * FROM workers ORDER BY rowid DESC LIMIT 100").fetchall()
+                return [{k: r[k] for k in r.keys()} for r in rows]
+        return []
+
+    @app.get("/api/hub/telemetry", dependencies=[Depends(require_bento_token)])
+    def hub_telemetry(limit: int = 50) -> dict[str, Any]:
+        from tanukura_bento.telemetry import (
+            collect_spark_dashboard_state,
+            read_live_telemetry_snapshot,
+            scrub_telemetry_value,
+        )
+
+        home = _effective_home()
+        snap = read_live_telemetry_snapshot(home, limit=limit)
+        spark = collect_spark_dashboard_state(home, limit=limit, probe_http=False)
+        return scrub_telemetry_value(
+            {
+                "bento_home": str(home),
+                "db_exists": snap["db_exists"],
+                "spark_samples": snap["spark_samples"],
+                "metric_events": snap["metric_events"],
+                "spark_state": spark,
+            }
+        )
+
+    @app.get("/api/hub/telemetry/spark", dependencies=[Depends(require_bento_token)])
+    def hub_telemetry_spark(limit: int = 52) -> dict[str, Any]:
+        from tanukura_bento.telemetry import (
+            collect_spark_dashboard_state,
+            read_live_telemetry_snapshot,
+            scrub_telemetry_value,
+        )
+
+        home = _effective_home()
+        snap = read_live_telemetry_snapshot(home, limit=limit)
+        spark = collect_spark_dashboard_state(home, limit=limit, probe_http=False)
+        return scrub_telemetry_value(
+            {
+                **spark,
+                "spark_samples": snap["spark_samples"],
+                "metric_events": snap["metric_events"],
+            }
+        )
+
+    @app.get("/api/hub/receipts", dependencies=[Depends(require_bento_token)])
+    def hub_receipts(limit: int = 50) -> dict[str, Any]:
+        home = _effective_home()
+        items = _safe_receipt_summaries(home, limit=limit)
+        return {"receipts": items, "count": len(items)}
+
+    @app.get("/api/hub/keys/status", dependencies=[Depends(require_bento_token)])
+    def hub_keys_status() -> dict[str, Any]:
+        from tanukura_bento.telemetry import scrub_telemetry_value
+
+        return scrub_telemetry_value(_safe_keys_metadata())
+
+    @app.get("/api/hub/sockets/snapshot", dependencies=[Depends(require_bento_token)])
+    def hub_sockets_snapshot(verify_peers: bool = False, limit: int = 50) -> dict[str, Any]:
+        from tanukura_bento.telemetry import (
+            collect_spark_dashboard_state,
+            read_live_telemetry_snapshot,
+            scrub_telemetry_value,
+        )
+
+        home = _effective_home()
+        peers = [p.model_dump() for p in reg.discover_peers(verify_health=verify_peers)]
+        evts, last_seq = bus.list_events(since_seq=0, limit=min(100, max(1, limit)))
+        tel_snap = read_live_telemetry_snapshot(home, limit=limit)
+        spark_state = collect_spark_dashboard_state(home, limit=limit, probe_http=False)
+        receipts = _safe_receipt_summaries(home, limit=min(50, max(1, limit)))
+        workers = _safe_runtime_workers(home)
+        keys_meta = _safe_keys_metadata()
+        return scrub_telemetry_value(
+            {
+                "bentod_online": True,
+                "endpoint": manifest.base_url,
+                "bento_home": str(home),
+                "peers": peers,
+                "workers": workers,
+                "spark_samples": tel_snap["spark_samples"],
+                "metric_events": tel_snap["metric_events"],
+                "spark_state": spark_state,
+                "events": [e.model_dump() for e in reversed(evts)],
+                "last_event_seq": last_seq,
+                "receipts": receipts,
+                "keys": keys_meta,
+            }
+        )
 
     # --- Streamable HTTP MCP Endpoint (`/mcp`) backed by shared Bento TUI loadout ---
     from tanukura_bento.mcp_server import mount_mcp_http_routes
 
     mount_mcp_http_routes(app)
 
+    # --- Strangler Reverse Proxy (`/c/<cartridge-id>/*`) BEFORE catch-all SPA ---
+    from tanukura_bento.gateway.proxy import mount_strangler_proxy
+
+    mount_strangler_proxy(
+        app,
+        supervisor=supervisor,
+        registry=reg,
+        bento_home=bento_home or get_bento_home(),
+    )
+
     # --- Serve Hosted Web Control Plane SPA ---
     dist_dir = WEB_DIST_DIR if (WEB_DIST_DIR / "index.html").exists() else REPO_WEB_DIST_DIR
     if dist_dir.exists() and (dist_dir / "index.html").exists():
-        assets_dir = dist_dir / "assets"
+        web_root = dist_dir.resolve()
+        assets_dir = web_root / "assets"
         if assets_dir.exists():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
+        def _resolve_spa_path(full_path: str) -> Path | None:
+            if not full_path:
+                return web_root
+            if (
+                "\x00" in full_path
+                or "\\" in full_path
+                or full_path.startswith("/")
+                or ntpath.splitdrive(full_path)[0]
+                or ":" in full_path
+            ):
+                return None
+            if ".." in PurePosixPath(full_path).parts:
+                return None
+            try:
+                candidate = (web_root / full_path).resolve()
+            except (OSError, ValueError):
+                return None
+            if not candidate.is_relative_to(web_root):
+                return None
+            return candidate
+
         @app.get("/{full_path:path}")
         def serve_spa(full_path: str):
-            if full_path.startswith("api/"):
-                return JSONResponse({"detail": "Not found"}, status_code=404)
-            candidate = dist_dir / full_path
-            if full_path and candidate.is_file():
-                return FileResponse(candidate)
-            return FileResponse(dist_dir / "index.html")
+            if full_path == "api" or full_path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="Not found")
+            candidate = _resolve_spa_path(full_path)
+            if candidate is None:
+                raise HTTPException(status_code=404, detail="Not found")
+            try:
+                is_file = bool(full_path) and candidate != web_root and candidate.is_file()
+            except (OSError, ValueError):
+                raise HTTPException(status_code=404, detail="Not found") from None
+            if is_file:
+                return FileResponse(str(candidate))
+            try:
+                index_file = (web_root / "index.html").resolve()
+                has_index = index_file.is_relative_to(web_root) and index_file.is_file()
+            except (OSError, ValueError):
+                has_index = False
+            if has_index:
+                return FileResponse(str(index_file))
+            raise HTTPException(status_code=404, detail="Frontend build not found")
 
-    return app
+
+create_gateway_app = create_hub_app
+

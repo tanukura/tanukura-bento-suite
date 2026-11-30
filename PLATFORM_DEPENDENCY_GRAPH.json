@@ -1,0 +1,116 @@
+{
+  "generated_at": "2026-11-30T23:46:28.433719+00:00",
+  "ok": false,
+  "projects": {
+    "a": {
+      "dependencies": [
+        {
+          "min": [
+            2,
+            0,
+            0
+          ],
+          "name": "pydantic",
+          "spec": ">=2.0.0"
+        }
+      ],
+      "license": "MIT",
+      "name": "a",
+      "path": "a/pyproject.toml",
+      "version": "1.0.0"
+    },
+    "b": {
+      "dependencies": [
+        {
+          "min": [
+            2,
+            9,
+            0
+          ],
+          "name": "pydantic",
+          "spec": ">=2.9.0"
+        }
+      ],
+      "license": "MIT",
+      "name": "b",
+      "path": "b/pyproject.toml",
+      "version": "1.0.0"
+    }
+  },
+  "root": "test_graph_cli_check_and_outpu0",
+  "schema": "tanukura.platform_dependency_graph/v1",
+  "shared_usage": {
+    "pydantic": [
+      {
+        "min": [
+          2,
+          0,
+          0
+        ],
+        "project": "a",
+        "spec": ">=2.0.0"
+      },
+      {
+        "min": [
+          2,
+          9,
+          0
+        ],
+        "project": "b",
+        "spec": ">=2.9.0"
+      }
+    ]
+  },
+  "skew_errors": [
+    {
+      "code": "SKEW_ERR_MINOR",
+      "package": "pydantic",
+      "users": [
+        {
+          "min": [
+            2,
+            0,
+            0
+          ],
+          "project": "a",
+          "spec": ">=2.0.0"
+        },
+        {
+          "min": [
+            2,
+            9,
+            0
+          ],
+          "project": "b",
+          "spec": ">=2.9.0"
+        }
+      ]
+    }
+  ],
+  "skews": [
+    {
+      "code": "SKEW_ERR_MINOR",
+      "package": "pydantic",
+      "users": [
+        {
+          "min": [
+            2,
+            0,
+            0
+          ],
+          "project": "a",
+          "spec": ">=2.0.0"
+        },
+        {
+          "min": [
+            2,
+            9,
+            0
+          ],
+          "project": "b",
+          "spec": ">=2.9.0"
+        }
+      ]
+    }
+  ]
+}

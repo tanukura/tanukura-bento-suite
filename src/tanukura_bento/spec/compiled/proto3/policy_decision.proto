@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+package policy_decision;
+
+message PolicyDecision {
+  string decision = 1;
+  optional string policy_bundle_id = 2;
+  optional string policy_bundle_sha256 = 3;
+  optional string reason_code = 4;
+  optional string reason = 5;
+  optional string rule_id = 6;
+  optional string violated_rule_id = 7;
+  optional string approval_token_id = 8;
+}

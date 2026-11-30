@@ -1,0 +1,360 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "SandboxExecIsolatedRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Command",
+          "type": "array"
+        },
+        "sandbox_profile": {
+          "default": "smolvm-ephemeral",
+          "enum": [
+            "smolvm-ephemeral",
+            "worktree"
+          ],
+          "title": "Sandbox Profile",
+          "type": "string"
+        },
+        "network_egress": {
+          "default": "deny_all",
+          "enum": [
+            "deny_all",
+            "allowlist"
+          ],
+          "title": "Network Egress",
+          "type": "string"
+        },
+        "env_allowlist": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Env Allowlist",
+          "type": "array"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "title": "SandboxExecIsolatedRequest",
+      "type": "object"
+    },
+    "SandboxExecIsolatedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "exit_code": {
+          "title": "Exit Code",
+          "type": "integer"
+        },
+        "stdout_sha256": {
+          "title": "Stdout Sha256",
+          "type": "string"
+        },
+        "stderr_sha256": {
+          "title": "Stderr Sha256",
+          "type": "string"
+        },
+        "duration_ms": {
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "exit_code",
+        "stdout_sha256",
+        "stderr_sha256",
+        "duration_ms"
+      ],
+      "title": "SandboxExecIsolatedResponse",
+      "type": "object"
+    },
+    "SandboxReclaimVmMemoryRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "default": "cluster.busy",
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "target_mb": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Target Mb",
+          "type": "integer"
+        }
+      },
+      "title": "SandboxReclaimVmMemoryRequest",
+      "type": "object"
+    },
+    "SandboxReclaimVmMemoryResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "reclaimed_ram_mb": {
+          "minimum": 0,
+          "title": "Reclaimed Ram Mb",
+          "type": "integer"
+        },
+        "stopped_vms": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Stopped Vms",
+          "type": "array"
+        }
+      },
+      "required": [
+        "reclaimed_ram_mb"
+      ],
+      "title": "SandboxReclaimVmMemoryResponse",
+      "type": "object"
+    },
+    "SandboxRunTestsRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "workspace_path": {
+          "minLength": 1,
+          "title": "Workspace Path",
+          "type": "string"
+        },
+        "test_command": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Test Command",
+          "type": "array"
+        },
+        "sandbox_profile": {
+          "default": "worktree",
+          "enum": [
+            "smolvm-ephemeral",
+            "worktree"
+          ],
+          "title": "Sandbox Profile",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "default": 300000,
+          "minimum": 1,
+          "title": "Timeout Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "workspace_path",
+        "test_command"
+      ],
+      "title": "SandboxRunTestsRequest",
+      "type": "object"
+    },
+    "SandboxRunTestsResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "exit_code": {
+          "title": "Exit Code",
+          "type": "integer"
+        },
+        "passed": {
+          "minimum": 0,
+          "title": "Passed",
+          "type": "integer"
+        },
+        "failed": {
+          "minimum": 0,
+          "title": "Failed",
+          "type": "integer"
+        },
+        "stdout_sha256": {
+          "title": "Stdout Sha256",
+          "type": "string"
+        },
+        "duration_ms": {
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "exit_code",
+        "passed",
+        "failed",
+        "stdout_sha256",
+        "duration_ms"
+      ],
+      "title": "SandboxRunTestsResponse",
+      "type": "object"
+    },
+    "SandboxVerifyPatchRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "sandbox_profile": {
+          "enum": [
+            "smolvm-ephemeral",
+            "worktree"
+          ],
+          "title": "Sandbox Profile",
+          "type": "string"
+        },
+        "workspace_sha256": {
+          "title": "Workspace Sha256",
+          "type": "string"
+        },
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Command",
+          "type": "array"
+        },
+        "network_egress": {
+          "default": "deny_all",
+          "enum": [
+            "deny_all",
+            "allowlist"
+          ],
+          "title": "Network Egress",
+          "type": "string"
+        },
+        "env_allowlist": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Env Allowlist",
+          "type": "array"
+        }
+      },
+      "required": [
+        "sandbox_profile",
+        "workspace_sha256",
+        "command"
+      ],
+      "title": "SandboxVerifyPatchRequest",
+      "type": "object"
+    },
+    "SandboxVerifyPatchResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "exit_code": {
+          "title": "Exit Code",
+          "type": "integer"
+        },
+        "stdout_sha256": {
+          "title": "Stdout Sha256",
+          "type": "string"
+        },
+        "stderr_sha256": {
+          "title": "Stderr Sha256",
+          "type": "string"
+        },
+        "duration_ms": {
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "reclaimed_ram_mb": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Reclaimed Ram Mb",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "exit_code",
+        "stdout_sha256",
+        "stderr_sha256",
+        "duration_ms"
+      ],
+      "title": "SandboxVerifyPatchResponse",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Canonical contract model for `tanukura.sandbox.v1`.",
+  "properties": {
+    "operation": {
+      "enum": [
+        "verify_patch",
+        "run_tests",
+        "exec_isolated",
+        "reclaim_vm_memory"
+      ],
+      "title": "Operation",
+      "type": "string"
+    },
+    "request": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SandboxVerifyPatchRequest"
+        },
+        {
+          "$ref": "#/$defs/SandboxRunTestsRequest"
+        },
+        {
+          "$ref": "#/$defs/SandboxExecIsolatedRequest"
+        },
+        {
+          "$ref": "#/$defs/SandboxReclaimVmMemoryRequest"
+        }
+      ],
+      "title": "Request"
+    },
+    "response": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SandboxVerifyPatchResponse"
+        },
+        {
+          "$ref": "#/$defs/SandboxRunTestsResponse"
+        },
+        {
+          "$ref": "#/$defs/SandboxExecIsolatedResponse"
+        },
+        {
+          "$ref": "#/$defs/SandboxReclaimVmMemoryResponse"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Response"
+    },
+    "contract_id": {
+      "const": "tanukura.sandbox.v1",
+      "default": "tanukura.sandbox.v1",
+      "title": "Contract Id",
+      "type": "string"
+    },
+    "timeout_ms": {
+      "default": 300000,
+      "minimum": 1,
+      "title": "Timeout Ms",
+      "type": "integer"
+    },
+    "idempotent": {
+      "default": true,
+      "title": "Idempotent",
+      "type": "boolean"
+    },
+    "receipt_type": {
+      "const": "sandbox.executed.v1",
+      "default": "sandbox.executed.v1",
+      "title": "Receipt Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "operation",
+    "request"
+  ],
+  "title": "SandboxPort",
+  "type": "object"
+}

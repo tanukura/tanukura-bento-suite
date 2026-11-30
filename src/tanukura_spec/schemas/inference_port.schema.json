@@ -1,0 +1,445 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "InferenceAutoYieldCompleteRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "model_sha256": {
+          "title": "Model Sha256",
+          "type": "string"
+        },
+        "messages": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "minItems": 1,
+          "title": "Messages",
+          "type": "array"
+        },
+        "checkpoint_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Checkpoint Id"
+        },
+        "auto_yield_cutoff_ms": {
+          "default": 250,
+          "maximum": 250,
+          "minimum": 1,
+          "title": "Auto Yield Cutoff Ms",
+          "type": "integer"
+        },
+        "max_tokens": {
+          "default": 4096,
+          "minimum": 1,
+          "title": "Max Tokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model_sha256",
+        "messages"
+      ],
+      "title": "InferenceAutoYieldCompleteRequest",
+      "type": "object"
+    },
+    "InferenceAutoYieldCompleteResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "output_text": {
+          "title": "Output Text",
+          "type": "string"
+        },
+        "output_sha256": {
+          "title": "Output Sha256",
+          "type": "string"
+        },
+        "yielded": {
+          "title": "Yielded",
+          "type": "boolean"
+        },
+        "checkpoint_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Checkpoint Id"
+        },
+        "tokens_in": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Tokens In",
+          "type": "integer"
+        },
+        "tokens_out": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Tokens Out",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "output_text",
+        "output_sha256",
+        "yielded"
+      ],
+      "title": "InferenceAutoYieldCompleteResponse",
+      "type": "object"
+    },
+    "InferenceCompleteRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "model_sha256": {
+          "title": "Model Sha256",
+          "type": "string"
+        },
+        "messages": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "minItems": 1,
+          "title": "Messages",
+          "type": "array"
+        },
+        "temperature": {
+          "default": 0.0,
+          "maximum": 2.0,
+          "minimum": 0.0,
+          "title": "Temperature",
+          "type": "number"
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seed"
+        },
+        "priority": {
+          "default": "interactive",
+          "enum": [
+            "interactive",
+            "background_yield"
+          ],
+          "title": "Priority",
+          "type": "string"
+        },
+        "max_tokens": {
+          "default": 4096,
+          "minimum": 1,
+          "title": "Max Tokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model_sha256",
+        "messages"
+      ],
+      "title": "InferenceCompleteRequest",
+      "type": "object"
+    },
+    "InferenceCompleteResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "output_text": {
+          "title": "Output Text",
+          "type": "string"
+        },
+        "output_sha256": {
+          "title": "Output Sha256",
+          "type": "string"
+        },
+        "tokens_in": {
+          "minimum": 0,
+          "title": "Tokens In",
+          "type": "integer"
+        },
+        "tokens_out": {
+          "minimum": 0,
+          "title": "Tokens Out",
+          "type": "integer"
+        },
+        "tok_per_sec": {
+          "minimum": 0.0,
+          "title": "Tok Per Sec",
+          "type": "number"
+        },
+        "yielded_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Yielded Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "output_text",
+        "output_sha256",
+        "tokens_in",
+        "tokens_out",
+        "tok_per_sec"
+      ],
+      "title": "InferenceCompleteResponse",
+      "type": "object"
+    },
+    "InferenceCompleteStreamRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "model_sha256": {
+          "title": "Model Sha256",
+          "type": "string"
+        },
+        "messages": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "minItems": 1,
+          "title": "Messages",
+          "type": "array"
+        },
+        "temperature": {
+          "default": 0.0,
+          "maximum": 2.0,
+          "minimum": 0.0,
+          "title": "Temperature",
+          "type": "number"
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seed"
+        },
+        "priority": {
+          "default": "interactive",
+          "enum": [
+            "interactive",
+            "background_yield"
+          ],
+          "title": "Priority",
+          "type": "string"
+        },
+        "max_tokens": {
+          "default": 4096,
+          "minimum": 1,
+          "title": "Max Tokens",
+          "type": "integer"
+        },
+        "stream": {
+          "const": true,
+          "default": true,
+          "title": "Stream",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "model_sha256",
+        "messages"
+      ],
+      "title": "InferenceCompleteStreamRequest",
+      "type": "object"
+    },
+    "InferenceEmbedRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "model_sha256": {
+          "title": "Model Sha256",
+          "type": "string"
+        },
+        "texts": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Texts",
+          "type": "array"
+        }
+      },
+      "required": [
+        "model_sha256",
+        "texts"
+      ],
+      "title": "InferenceEmbedRequest",
+      "type": "object"
+    },
+    "InferenceEmbedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "embeddings": {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "title": "Embeddings",
+          "type": "array"
+        },
+        "dimensions": {
+          "minimum": 1,
+          "title": "Dimensions",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "embeddings",
+        "dimensions"
+      ],
+      "title": "InferenceEmbedResponse",
+      "type": "object"
+    },
+    "InferenceSparkMetricsRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "include_history": {
+          "default": false,
+          "title": "Include History",
+          "type": "boolean"
+        }
+      },
+      "title": "InferenceSparkMetricsRequest",
+      "type": "object"
+    },
+    "InferenceSparkMetricsResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "tok_per_sec": {
+          "minimum": 0.0,
+          "title": "Tok Per Sec",
+          "type": "number"
+        },
+        "active_workers": {
+          "minimum": 0,
+          "title": "Active Workers",
+          "type": "integer"
+        },
+        "gpu_memory_used_mb": {
+          "minimum": 0.0,
+          "title": "Gpu Memory Used Mb",
+          "type": "number"
+        },
+        "cluster_busy": {
+          "default": false,
+          "title": "Cluster Busy",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tok_per_sec",
+        "active_workers",
+        "gpu_memory_used_mb"
+      ],
+      "title": "InferenceSparkMetricsResponse",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Canonical contract model for `tanukura.inference.v1`.",
+  "properties": {
+    "operation": {
+      "enum": [
+        "complete",
+        "complete_stream",
+        "embed",
+        "auto_yield_complete",
+        "spark_metrics"
+      ],
+      "title": "Operation",
+      "type": "string"
+    },
+    "request": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InferenceCompleteRequest"
+        },
+        {
+          "$ref": "#/$defs/InferenceCompleteStreamRequest"
+        },
+        {
+          "$ref": "#/$defs/InferenceEmbedRequest"
+        },
+        {
+          "$ref": "#/$defs/InferenceAutoYieldCompleteRequest"
+        },
+        {
+          "$ref": "#/$defs/InferenceSparkMetricsRequest"
+        }
+      ],
+      "title": "Request"
+    },
+    "response": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InferenceCompleteResponse"
+        },
+        {
+          "$ref": "#/$defs/InferenceEmbedResponse"
+        },
+        {
+          "$ref": "#/$defs/InferenceAutoYieldCompleteResponse"
+        },
+        {
+          "$ref": "#/$defs/InferenceSparkMetricsResponse"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Response"
+    },
+    "contract_id": {
+      "const": "tanukura.inference.v1",
+      "default": "tanukura.inference.v1",
+      "title": "Contract Id",
+      "type": "string"
+    },
+    "timeout_ms": {
+      "default": 120000,
+      "minimum": 1,
+      "title": "Timeout Ms",
+      "type": "integer"
+    },
+    "idempotent": {
+      "default": false,
+      "title": "Idempotent",
+      "type": "boolean"
+    },
+    "receipt_type": {
+      "const": "inference.completed.v1",
+      "default": "inference.completed.v1",
+      "title": "Receipt Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "operation",
+    "request"
+  ],
+  "title": "InferencePort",
+  "type": "object"
+}

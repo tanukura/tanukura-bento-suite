@@ -42,7 +42,7 @@ Every new tool created under the **Tanukura · Bento** suite should satisfy this
 ---
 
 ## 4. Security, Privacy & Release Hygiene
-- [ ] **Zero Secrets on Disk:** Never store API keys, OAuth tokens, or GitHub PATs in SQLite, JSON, or git. Use OS keyrings (`gh auth token`, `savage-keys`) or environment variable names (`api_key_env`).
+- [ ] **Zero Secrets on Disk:** Never store API keys, OAuth tokens, or GitHub PATs in SQLite, JSON, or git. Use OS keyrings (`gh auth token`, `key-keep`) or environment variable names (`api_key_env`).
 - [ ] **Zero Personal Data in Git:** No hardcoded local usernames (`C:\Users\...`), personal LAN IPs, or private org names in tracked source/test files—derive paths dynamically or via env vars.
 - [ ] **Clean Upstream Dependencies:** Never patch third-party git repos in place; wrap external engines cleanly via operator configs and bridges.
 - [ ] **Verification Gate:** `uv run ruff check`, `uv run pytest -v`, `bun run typecheck`, `bun run build`, and SSH-signed commits (`git commit -S`) before publishing public repos.

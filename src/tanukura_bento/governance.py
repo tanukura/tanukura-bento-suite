@@ -10,7 +10,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from tanukura_bento.manifest import BENTO_PORTS, get_bento_home, utc_now_iso
+from tanukura_bento.manifest import get_bento_home, utc_now_iso
+from tanukura_bento.storage.sqlite_kit import ensure_strict_table_migration, open_strict_sqlite
 
 
 class SignalCategory(StrEnum):
@@ -144,70 +145,70 @@ class ProductTrack(BaseModel):
 
 SEED_PRODUCTS: list[ProductTrack] = [
     ProductTrack(
-        app_id="tanukura-bento-suite",
-        name="Tanukura Bento Hub & SDK",
-        repo="tanukura/tanukura-bento-suite",
-        visibility="private",
+        app_id="example-hub",
+        name="Example Control Hub",
+        repo="example/example-hub",
+        visibility="public",
         tier="tier1_kernel",
-        port=BENTO_PORTS["bento-hub"],
+        port=8780,
         status="active",
         refactor_phase=4,
         golden_eval_ready=True,
         bento_sdk_wired=True,
-        notes="Tier 1 platform kernel, local discovery, SQLite WAL event bus, and dogfooded Control Plane.",
+        notes="Example Tier 1 local control plane, registry discovery, and SQLite WAL event bus.",
     ),
     ProductTrack(
-        app_id="model-mapper",
-        name="Model Mapper",
-        repo="tanukura/model-mapper",
+        app_id="example-catalog",
+        name="Example Catalog Service",
+        repo="example/example-catalog",
         visibility="public",
         tier="tier3_product",
-        port=BENTO_PORTS["model-mapper"],
+        port=8781,
         status="active",
         refactor_phase=3,
         golden_eval_ready=True,
         bento_sdk_wired=True,
-        notes="Standalone zero-copy Model Vault, SHA-256 validator & XYFlow Node Map (Bento SDK wired).",
+        notes="Example local asset catalog and SHA-256 verification service.",
     ),
     ProductTrack(
-        app_id="pr-proctor",
-        name="PR Proctor",
-        repo="tanukura/pr-proctor",
+        app_id="example-reviewer",
+        name="Example Review Worker",
+        repo="example/example-reviewer",
         visibility="public",
         tier="tier3_product",
-        port=BENTO_PORTS["pr-proctor"],
+        port=8782,
         status="active",
         refactor_phase=3,
         golden_eval_ready=True,
         bento_sdk_wired=True,
-        notes="Mission Control for Prism PR reviews, DGX Spark Auto-Yield, tok/s tracking & SmolVM (Bento SDK wired).",
+        notes="Example local code-review and throughput benchmark worker.",
     ),
     ProductTrack(
-        app_id="stream-steward",
-        name="Stream Steward",
-        repo="tanukura/stream-steward",
-        visibility="private",
+        app_id="example-sync",
+        name="Example Sync Cartridge",
+        repo="example/example-sync",
+        visibility="public",
         tier="tier2_cartridge",
-        port=BENTO_PORTS["stream-steward"],
+        port=8783,
         status="experimental",
-        refactor_phase=4,
-        golden_eval_ready=True,
+        refactor_phase=2,
+        golden_eval_ready=False,
         bento_sdk_wired=True,
         sunset_date="2027-01-31",
-        notes="First Bento box built natively on tanukura-bento-suite: 3-stage upstream drift & worktree sync.",
+        notes="Example Tier 2 cartridge tracking configuration drift and sync tasks.",
     ),
     ProductTrack(
-        app_id="vm-vanguard",
-        name="VM Vanguard",
-        repo="tanukura/vm-vanguard",
-        visibility="private",
+        app_id="example-sandbox",
+        name="Example Sandbox Runner",
+        repo="example/example-sandbox",
+        visibility="public",
         tier="tier2_cartridge",
-        port=BENTO_PORTS["vm-vanguard"],
+        port=8784,
         status="active",
         refactor_phase=4,
         golden_eval_ready=True,
         bento_sdk_wired=True,
-        notes="SmolVM microVM orchestrator & Pydantic AI SmolvmCliBackend: ephemeral sandboxes, persistent DB/web/K3s/K0s VMs & model-RAM reclaim.",
+        notes="Example isolated command runner and resource cleanup cartridge.",
     ),
 ]
 
@@ -216,70 +217,70 @@ SEED_KNOWLEDGE: list[KnowledgeRecord] = [
         id="know_adr_001",
         code="ADR-001",
         kind=KnowledgeKind.ADR,
-        title="Zero-Daemon Local Discovery + SQLite WAL Event Bus",
-        context="Local-first desktop/workstation AI tools must communicate without requiring Docker, Redis, or cloud brokers.",
-        decision_or_lesson="Use atomic registry.json + SQLite WAL events.db with optional localhost HTTP push.",
-        guardrail="All Bento boxes must degrade gracefully and operate 100% standalone when no peers are online.",
+        title="Local-First Discovery and SQLite WAL Event Bus",
+        context="Local developer tools should coordinate on loopback without external message brokers.",
+        decision_or_lesson="Use an atomic JSON registry file plus a SQLite WAL event log with optional HTTP push.",
+        guardrail="All services must degrade gracefully and operate standalone when peers are offline.",
         applies_to=["all"],
     ),
     KnowledgeRecord(
         id="know_adr_002",
         code="ADR-002",
         kind=KnowledgeKind.ADR,
-        title="Clean Upstream Engine Bridge (Never Patch Upstream Repos)",
-        context="Modifying third-party git checkouts blocks clean git pull updates and creates silent drift.",
-        decision_or_lesson="Keep upstream checkouts untouched; wrap via operator configs, env vars, and Stream Steward contracts.",
-        guardrail="Require .upstream-sync.json and WRAPPER_MANIFEST.md on every wrapper repository.",
-        applies_to=["pr-proctor", "stream-steward"],
+        title="Isolate External Dependencies Behind Thin Adapter Modules",
+        context="Editing third-party dependency checkouts directly complicates upgrades and testing.",
+        decision_or_lesson="Keep external dependencies untouched and configure them via explicit adapter contracts.",
+        guardrail="Require a documented adapter boundary and schema check on every integration wrapper.",
+        applies_to=["example-reviewer", "example-sync"],
     ),
     KnowledgeRecord(
         id="know_pm_001",
         code="PM-001",
         kind=KnowledgeKind.POSTMORTEM,
-        title="Windows os.kill(pid, 0) Broadcasts CTRL_C_EVENT to Console Group",
-        context="Running pytest on Windows killed the parent CLI session when _pid_alive() called POSIX os.kill(pid, 0).",
-        decision_or_lesson="On Windows, signal 0 equals CTRL_C_EVENT rather than a harmless process existence probe.",
-        guardrail="Always use kernel32.OpenProcess + GetExitCodeProcess on os.name == 'nt'; ban os.kill(pid, 0) on Windows.",
+        title="Cross-Platform Process Liveness Probe Safety",
+        context="Sending signal 0 to a process ID behaves differently across POSIX and Windows consoles.",
+        decision_or_lesson="Avoid signal-based liveness checks on Windows; query OS process status APIs instead.",
+        guardrail="Use platform-appropriate process status APIs rather than os.kill signal 0 on Windows.",
         applies_to=["all"],
     ),
     KnowledgeRecord(
         id="know_ap_001",
         code="AP-001",
         kind=KnowledgeKind.ANTI_PATTERN,
-        title="Hardcoded Personal Paths, LAN IPs, or Secrets in Tracked Source",
-        context="Fast local prototyping tends to embed C:\\Users\\... paths or 192.168.x.x cluster IPs directly in defaults.",
-        decision_or_lesson="Keep personal runtime values strictly in local SQLite state or env vars; keep repo defaults generic.",
-        guardrail="Run automated privacy grep before publishing any public Bento repository.",
+        title="Hardcoded Workstation Paths, Private IPs, or Credentials in Defaults",
+        context="Prototype scripts often embed machine-specific paths, private network hosts, or tokens in source.",
+        decision_or_lesson="Read machine-specific configuration from environment variables or local state stores only.",
+        guardrail="Run automated clean-room and secret checks before publishing any repository change.",
         applies_to=["all"],
     ),
     KnowledgeRecord(
         id="know_bp_001",
         code="BP-001",
         kind=KnowledgeKind.BLUEPRINT,
-        title="Safe-Start Mission Control + Human-in-the-Loop Approval Gate",
-        context="Automated GPU/GitHub agents can burn compute or submit unwanted approvals if enabled immediately on boot.",
-        decision_or_lesson="Start dispatchers OFF (backlog-only), default public repos to auto-approve OFF, and expose 1-click manual overrides.",
-        guardrail="Every autonomous actuator must provide dry-run preview and an explicit master kill switch.",
-        applies_to=["pr-proctor", "stream-steward"],
+        title="Safe-Start Automation with Explicit Approval Gates",
+        context="Background workers should not trigger side effects automatically immediately upon startup.",
+        decision_or_lesson="Default background dispatchers to paused/dry-run mode and require explicit enablement.",
+        guardrail="Every autonomous worker must expose a dry-run preview and an explicit kill switch.",
+        applies_to=["example-reviewer", "example-sync"],
     ),
 ]
 
 SEED_SIGNALS: list[SignalItem] = [
     SignalItem(
         id="sig_seed_001",
-        title="OpenAI-Compatible Local Cluster Native Telemetry Standardization",
+        title="Standardized Local Runtime Telemetry Metrics",
         category=SignalCategory.MODEL_RUNTIME,
-        summary="Expose uniform live connections, prefill/decode tok/s, and VRAM metrics across Spark, vLLM, and llama.cpp.",
+        summary="Expose consistent latency, throughput, and memory-utilization metrics across local backends.",
         domain_leverage=5,
         market_blindspot=4,
-        target_port="TelemetryPort / InferencePort",
+        target_port="TelemetryPort",
         status=SignalStatus.SPIKE_READY,
     ),
     SignalItem(
         id="sig_seed_002",
-        title="Hardware-Isolated MicroVMs (SmolVM / KVM) for Untrusted Agent Execution",
+        title="Isolated Execution Sandboxes for Untrusted Tool Runs",
         category=SignalCategory.HARDWARE_EDGE,
-        summary="Run external PR tests and spike prototypes inside sub-second microVMs rather than host shells.",
+        summary="Execute untrusted build and test commands inside short-lived isolated sandboxes.",
         domain_leverage=5,
         market_blindspot=4,
         target_port="SandboxPort",
@@ -290,26 +291,26 @@ SEED_SIGNALS: list[SignalItem] = [
 SEED_RISKS: list[RiskItem] = [
     RiskItem(
         id="RISK-001",
-        title="Primary Local LLM Cluster Contention During Interactive Sessions",
-        affected_products=["pr-proctor", "stream-steward"],
+        title="Local Compute Contention During Interactive Sessions",
+        affected_products=["example-reviewer", "example-sync"],
         shared_contract="InferencePort / cluster.busy",
         category=RiskCategory.BLAST_RADIUS,
         blast_radius="high",
-        mitigation="Smart Auto-Yield pauses background dispatch on external traffic + broadcasts cluster.busy on BentoEventBus.",
-        fallback_adapter="Deterministic zero-token triage / SQLite durable backlog",
+        mitigation="Pause background worker queues when interactive sessions emit busy status events.",
+        fallback_adapter="Deterministic local triage / SQLite durable backlog",
         owner="Platform Core",
         review_cadence="Monthly",
     ),
     RiskItem(
         id="RISK-002",
-        title="Upstream Engine CLI / Schema Drift",
-        affected_products=["pr-proctor"],
-        shared_contract="WRAPPER_MANIFEST.md / .upstream-sync.json",
+        title="External Schema or CLI Surface Drift",
+        affected_products=["example-reviewer"],
+        shared_contract="AdapterContract",
         category=RiskCategory.CONTRACT_DRIFT,
         blast_radius="medium",
-        mitigation="Stream Steward monitors upstream public_surface_globs and stages worktree parity PRs before upgrading.",
-        fallback_adapter="Pinned upstream SHA in .upstream-sync.json",
-        owner="Stream Steward",
+        mitigation="Run contract parity checks against pinned dependency versions before upgrading.",
+        fallback_adapter="Pinned adapter version fallback",
+        owner="Example Sync",
         review_cadence="Weekly",
     ),
 ]
@@ -317,19 +318,19 @@ SEED_RISKS: list[RiskItem] = [
 SEED_IDEAS: list[IdeaItem] = [
     IdeaItem(
         id="idea_seed_001",
-        title="Cross-App Verified Model Speed Badges (model-mapper <-> pr-proctor)",
-        raw_pitch="Surface real-world DGX Spark decode/prefill tok/s from pr-proctor directly inside model-mapper's Vault Browser, and tag SHA-256 verified weights inside pr-proctor.",
+        title="Cross-App Verified Latency Badges (example-catalog <-> example-reviewer)",
+        raw_pitch="Display recorded throughput metrics from example-reviewer alongside verified catalog entries.",
         stage=IdeaStage.COMPILED_V3,
         tier="tier2_cartridge",
-        irreducible_core="Bi-directional event subscription between model.verified and benchmark.recorded on BentoEventBus.",
-        platform_leverage=["BentoEventBus (SQLite WAL)", "BentoRegistry (:8761 & :8765)", "Existing SQLite schemas"],
+        irreducible_core="Bi-directional event subscription between asset.verified and benchmark.recorded.",
+        platform_leverage=["BentoEventBus (SQLite WAL)", "BentoRegistry", "Existing SQLite schemas"],
         premortem_guardrails=[
             "Fail-open if sibling app is offline (ADR-001)",
-            "Zero cross-app SQLite file reads — communicate strictly via BentoEventBus",
+            "Communicate strictly via BentoEventBus without cross-app SQLite reads",
         ],
         golden_eval_criteria=[
-            "model-mapper boots with 0 errors when pr-proctor is offline",
-            "benchmark.recorded event updates model speed badge within 2s when both run",
+            "example-catalog starts with 0 errors when example-reviewer is offline",
+            "benchmark.recorded event updates catalog badge within 2s when both services run",
         ],
         sunset_date="2027-02-01",
     )
@@ -346,22 +347,41 @@ class BentoHubStore:
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=20.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        return conn
+        return open_strict_sqlite(self.db_path, synchronous="FULL")
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS signals (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS ideas (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS knowledge (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS risks (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS products (app_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-                """
+            ensure_strict_table_migration(
+                conn,
+                "signals",
+                "CREATE TABLE IF NOT EXISTS signals (id TEXT PRIMARY KEY, payload TEXT NOT NULL) STRICT",
+                "id, payload",
             )
+            ensure_strict_table_migration(
+                conn,
+                "ideas",
+                "CREATE TABLE IF NOT EXISTS ideas (id TEXT PRIMARY KEY, payload TEXT NOT NULL) STRICT",
+                "id, payload",
+            )
+            ensure_strict_table_migration(
+                conn,
+                "knowledge",
+                "CREATE TABLE IF NOT EXISTS knowledge (id TEXT PRIMARY KEY, payload TEXT NOT NULL) STRICT",
+                "id, payload",
+            )
+            ensure_strict_table_migration(
+                conn,
+                "risks",
+                "CREATE TABLE IF NOT EXISTS risks (id TEXT PRIMARY KEY, payload TEXT NOT NULL) STRICT",
+                "id, payload",
+            )
+            ensure_strict_table_migration(
+                conn,
+                "products",
+                "CREATE TABLE IF NOT EXISTS products (app_id TEXT PRIMARY KEY, payload TEXT NOT NULL) STRICT",
+                "app_id, payload",
+            )
+            conn.commit()
             if conn.execute("SELECT COUNT(*) FROM products").fetchone()[0] == 0:
                 for p in SEED_PRODUCTS:
                     conn.execute("INSERT INTO products(app_id, payload) VALUES(?, ?)", (p.app_id, p.model_dump_json()))

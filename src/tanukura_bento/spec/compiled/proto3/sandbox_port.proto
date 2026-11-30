@@ -1,0 +1,78 @@
+syntax = "proto3";
+
+package sandbox_port;
+
+message SandboxPort {
+  string operation = 1;
+  oneof request_value {
+    SandboxVerifyPatchRequest request_sandbox_verify_patch_request = 2;
+    SandboxRunTestsRequest request_sandbox_run_tests_request = 3;
+    SandboxExecIsolatedRequest request_sandbox_exec_isolated_request = 4;
+    SandboxReclaimVmMemoryRequest request_sandbox_reclaim_vm_memory_request = 5;
+  }
+  oneof response_value {
+    SandboxVerifyPatchResponse response_sandbox_verify_patch_response = 6;
+    SandboxRunTestsResponse response_sandbox_run_tests_response = 7;
+    SandboxExecIsolatedResponse response_sandbox_exec_isolated_response = 8;
+    SandboxReclaimVmMemoryResponse response_sandbox_reclaim_vm_memory_response = 9;
+  }
+  optional string contract_id = 10;
+  optional int64 timeout_ms = 11;
+  optional bool idempotent = 12;
+  optional string receipt_type = 13;
+}
+
+message SandboxExecIsolatedRequest {
+  repeated string command = 1;
+  optional string sandbox_profile = 2;
+  optional string network_egress = 3;
+  repeated string env_allowlist = 4;
+}
+
+message SandboxExecIsolatedResponse {
+  int64 exit_code = 1;
+  string stdout_sha256 = 2;
+  string stderr_sha256 = 3;
+  int64 duration_ms = 4;
+}
+
+message SandboxReclaimVmMemoryRequest {
+  optional string reason = 1;
+  optional int64 target_mb = 2;
+}
+
+message SandboxReclaimVmMemoryResponse {
+  int64 reclaimed_ram_mb = 1;
+  repeated string stopped_vms = 2;
+}
+
+message SandboxRunTestsRequest {
+  string workspace_path = 1;
+  repeated string test_command = 2;
+  optional string sandbox_profile = 3;
+  optional int64 timeout_ms = 4;
+}
+
+message SandboxRunTestsResponse {
+  int64 exit_code = 1;
+  int64 passed = 2;
+  int64 failed = 3;
+  string stdout_sha256 = 4;
+  int64 duration_ms = 5;
+}
+
+message SandboxVerifyPatchRequest {
+  string sandbox_profile = 1;
+  string workspace_sha256 = 2;
+  repeated string command = 3;
+  optional string network_egress = 4;
+  repeated string env_allowlist = 5;
+}
+
+message SandboxVerifyPatchResponse {
+  int64 exit_code = 1;
+  string stdout_sha256 = 2;
+  string stderr_sha256 = 3;
+  int64 duration_ms = 4;
+  optional int64 reclaimed_ram_mb = 5;
+}

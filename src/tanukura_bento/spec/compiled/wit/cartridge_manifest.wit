@@ -1,0 +1,117 @@
+package tanukura:cartridge-manifest@0.1.0;
+
+interface cartridge-manifest-types {
+  record cartridge-manifest {
+    api-version: option<string>,
+    kind: option<string>,
+    metadata: cartridge-metadata,
+    runtime: option<cartridge-runtime>,
+    capabilities: option<cartridge-capabilities>,
+    events: option<cartridge-events>,
+    permissions: option<cartridge-permissions>,
+    resilience: option<cartridge-resilience>,
+    supply-chain: option<cartridge-supply-chain>,
+    lifecycle: option<cartridge-lifecycle>,
+    ui: option<cartridge-ui>,
+  }
+
+  record capability-provision {
+    contract: string,
+    operations: option<list<string>>,
+  }
+
+  record capability-requirement {
+    contract: string,
+    optional: option<bool>,
+  }
+
+  record cartridge-capabilities {
+    provides: option<list<capability-provision>>,
+    requires: option<list<capability-requirement>>,
+  }
+
+  record cartridge-events {
+    publishes: option<list<string>>,
+    subscribes: option<list<string>>,
+  }
+
+  record cartridge-lifecycle {
+    status: option<string>,
+    sunset-date: option<string>,
+    eval-suite: option<string>,
+  }
+
+  record cartridge-metadata {
+    id: string,
+    name: option<string>,
+    version: option<string>,
+    tier: option<string>,
+    owner: option<string>,
+    license: option<string>,
+  }
+
+  record cartridge-permissions {
+    network-egress: option<network-egress-policy>,
+    filesystem: option<filesystem-policy>,
+    secrets: option<list<secret-scope>>,
+    pii-access: option<bool>,
+    taint-policy: option<taint-policy>,
+    require-human-approval-for: option<list<string>>,
+  }
+
+  record cartridge-resilience {
+    fallback-adapter: option<string>,
+    circuit-breaker: option<circuit-breaker-config>,
+  }
+
+  record cartridge-resources {
+    max-memory-mb: option<s64>,
+    max-gpu-vram-mb: option<s64>,
+    startup-timeout-ms: option<s64>,
+    idle-ttl-seconds: option<s64>,
+    max-concurrent-requests: option<s64>,
+    max-queue-depth: option<s64>,
+  }
+
+  record cartridge-runtime {
+    transport: option<string>,
+    entrypoint: option<list<string>>,
+    isolation: option<string>,
+    resources: option<cartridge-resources>,
+  }
+
+  record cartridge-supply-chain {
+    sbom-path: option<string>,
+    signature-path: option<string>,
+  }
+
+  record cartridge-ui {
+    mount-path: option<string>,
+    nav-label: option<string>,
+    slots: option<list<string>>,
+  }
+
+  record circuit-breaker-config {
+    max-errors-per-minute: option<s64>,
+    max-cost-usd-per-hour: option<f64>,
+    cooldown-seconds: option<s64>,
+  }
+
+  record filesystem-policy {
+    read: option<list<string>>,
+    write: option<list<string>>,
+  }
+
+  record network-egress-policy {
+    mode: option<string>,
+    domains: option<list<string>>,
+  }
+
+  record secret-scope {
+    scope: string,
+  }
+
+  record taint-policy {
+    allow-egress-when-tainted: option<bool>,
+  }
+}

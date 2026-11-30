@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Standardized cross-app event envelope shared over the Bento Event Bus.",
+  "properties": {
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "topic": {
+      "minLength": 1,
+      "title": "Topic",
+      "type": "string"
+    },
+    "source_app": {
+      "minLength": 1,
+      "title": "Source App",
+      "type": "string"
+    },
+    "timestamp": {
+      "title": "Timestamp",
+      "type": "string"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
+    },
+    "correlation_id": {
+      "default": "",
+      "title": "Correlation Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "topic",
+    "source_app"
+  ],
+  "title": "BentoEvent",
+  "type": "object"
+}

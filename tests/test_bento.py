@@ -184,7 +184,7 @@ def test_bento_hub_dogfood_signals_ideas_and_governance(tmp_path: Path) -> None:
 
     ov = client.get("/api/hub/overview").json()
     assert len(ov["products"]) == 5
-    assert any(p["app_id"] == "vm-vanguard" for p in ov["products"])
+    assert any(p["app_id"] == "example-sandbox" for p in ov["products"])
     assert len(ov["knowledge"]) >= 5
 
     # Create high-leverage signal (>=8 auto-flags spike_ready) & promote to compiled V3 idea
@@ -198,11 +198,12 @@ def test_bento_hub_dogfood_signals_ideas_and_governance(tmp_path: Path) -> None:
             "market_blindspot": 4,
             "target_port": "AgentToolPort",
         },
+        headers=auth_headers(),
     ).json()
     assert sig["combined_score"] == 9
     assert sig["status"] == "spike_ready"
 
-    promoted = client.post(f"/api/hub/signals/{sig['id']}/promote-idea").json()
+    promoted = client.post(f"/api/hub/signals/{sig['id']}/promote-idea", headers=auth_headers()).json()
     assert promoted["signal"]["status"] == "promoted"
     assert promoted["idea"]["stage"] == "compiled_v3"
     assert "PM-001" in promoted["idea"]["compiled_prompt"]
@@ -414,3 +415,58 @@ def test_hub_cors_is_origin_pinned(tmp_path: Path) -> None:
 
     same_origin = client.get("/api/health", headers={"Origin": hub_origin})
     assert same_origin.headers.get("access-control-allow-origin") == hub_origin
+
+
+def test_wb05_governance_seeds_are_clean_room_and_valid() -> None:
+    """WB-05: governance SEED_* lists must be generic clean-room fixtures without founder/private data."""
+    import json
+
+    from tanukura_bento.governance import (
+        SEED_IDEAS,
+        SEED_KNOWLEDGE,
+        SEED_PRODUCTS,
+        SEED_RISKS,
+        SEED_SIGNALS,
+        IdeaItem,
+        KnowledgeRecord,
+        ProductTrack,
+        RiskItem,
+        SignalItem,
+    )
+
+    datasets = [
+        (SEED_PRODUCTS, ProductTrack, 5),
+        (SEED_KNOWLEDGE, KnowledgeRecord, 5),
+        (SEED_SIGNALS, SignalItem, 2),
+        (SEED_RISKS, RiskItem, 2),
+        (SEED_IDEAS, IdeaItem, 1),
+    ]
+    forbidden_markers = (
+        "vm-vanguard",
+        "pr-proctor",
+        "model-mapper",
+        "stream-steward",
+        "DGX Spark",
+        "dgx-spark",
+        "SmolVM",
+        "Samuri-Ronin",
+        "big-brain-concepts",
+        "tanukura-suite-private",
+        "$500K",
+        "C:\\Users\\",
+        "192.168.",
+    )
+
+    serialized_chunks: list[str] = []
+    for items, model_cls, expected_len in datasets:
+        assert len(items) == expected_len
+        for item in items:
+            dumped = item.model_dump_json()
+            assert model_cls.model_validate_json(dumped) == item
+            serialized_chunks.append(dumped)
+
+    combined = json.dumps(serialized_chunks)
+    combined_lower = combined.lower()
+    for marker in forbidden_markers:
+        assert marker.lower() not in combined_lower, f"Forbidden founder/private marker leaked: {marker!r}"
+

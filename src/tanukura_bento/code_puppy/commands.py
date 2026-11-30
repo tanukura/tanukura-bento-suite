@@ -57,6 +57,7 @@ def format_help_overview() -> str:
         "  /t theme [list|set <id>|bg <id>] Switch Japanese craft theme or Wagara background",
         "  /t sync                    Install/refresh all bento.* Universal Constructor tools",
         "  /t bento [status|ports|events|open]  Inspect Bento peers or launch Web Hub (:8760)",
+        "  /t tensor [status|models|plan|swap|unload|temp c|f]  cluster & local GPU models (dry-run unless --execute)",
         "",
         "Standards-Governed Studio Subcommands (always available, 0 LLM tokens):",
     ]
@@ -161,6 +162,7 @@ def handle_tanukura_command(
     args: Sequence[str],
     *,
     puppy_home: Path | None = None,
+    reload_agent: bool = True,
 ) -> str:
     """Execute non-TUI `/tanukura` (`/t` / `/狸`) subcommands and return display text."""
     if not args:
@@ -190,7 +192,7 @@ def handle_tanukura_command(
         if not rest:
             return "Usage: /t enable <cartridge-id|all>  (e.g., `/t enable audio` or `/t enable all`)"
         try:
-            res = set_cartridge_enabled(rest[0], True, puppy_home=puppy_home)
+            res = set_cartridge_enabled(rest[0], True, puppy_home=puppy_home, reload_agent=reload_agent)
             summary = get_suite_token_summary(res["config"], puppy_home)
             joined = ", ".join(res["updated"])
             return (
@@ -205,7 +207,7 @@ def handle_tanukura_command(
         if not rest:
             return "Usage: /t disable <cartridge-id|all>  (e.g., `/t disable vm` or `/t disable all`)"
         try:
-            res = set_cartridge_enabled(rest[0], False, puppy_home=puppy_home)
+            res = set_cartridge_enabled(rest[0], False, puppy_home=puppy_home, reload_agent=reload_agent)
             summary = get_suite_token_summary(res["config"], puppy_home)
             joined = ", ".join(res["updated"])
             return (
@@ -222,7 +224,7 @@ def handle_tanukura_command(
             opts = ", ".join(f"{p['id']} ({p['name']})" for p in ordered)
             return f"Usage: /t preset <id>\n  Available presets: {opts}"
         try:
-            res = apply_loadout_preset(rest[0], puppy_home=puppy_home)
+            res = apply_loadout_preset(rest[0], puppy_home=puppy_home, reload_agent=reload_agent)
             summary = get_suite_token_summary(res["config"], puppy_home)
             return (
                 f"狸 Applied preset '{res['preset']}': {res['label']}\n"
@@ -346,6 +348,18 @@ def handle_tanukura_command(
 
     if sub == "bento":
         return handle_bento_subcommand(rest)
+
+    if sub == "tensor":  # tanukura-tensor (tensor_feed + its CLI); see tensor_command.py
+        from tanukura_bento.code_puppy.tensor_command import handle_tensor_command
+
+        def _live_unit(unit: str) -> None:
+            from tanukura_bento.code_puppy.bento_editor import current_tensor_panel
+
+            panel = current_tensor_panel()
+            if panel is not None:
+                panel.unit = unit
+
+        return handle_tensor_command(rest, on_unit=_live_unit)
 
     if sub in SUBCOMMANDS:
         return dispatch_studio_subcommand(sub, rest)

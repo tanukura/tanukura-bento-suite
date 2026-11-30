@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import webbrowser
-from typing import Annotated
+from pathlib import Path
+from typing import Annotated, Any
 
 import typer
 import uvicorn
@@ -24,12 +31,28 @@ from tanukura_bento.installer import (
     ALL_HARNESS_IDS,
     inspect_harness_installations,
     install_into_harnesses,
+    install_pup_shim,
     uninstall_from_harnesses,
 )
 from tanukura_bento.manifest import BENTO_PORTS, BENTO_VERSION, get_bento_home
 from tanukura_bento.mcp_server import create_standalone_mcp_http_app, run_stdio_mcp_server
 from tanukura_bento.node_doctor import run_cluster_doctor
-from tanukura_bento.registry import BentoRegistry
+from tanukura_bento.pup_alias import install_pup_alias
+from tanukura_bento.registry import BentoRegistry, sync_compat_registry_snapshot
+from tanukura_bento.storage.sqlite_kit import (
+    append_host_lifecycle_receipt,
+    check_disk_watermarks,
+    checkpoint_host_wals,
+    create_hub_backup,
+    initialize_host_stores,
+    verify_backup,
+)
+from tanukura_bento.supervisor.breaker import BentodSupervisor
+from tanukura_bento.supervisor.lock import read_active_endpoint
+from tanukura_bento.supervisor.recover import run_recovery
+from tanukura_bento.utf8 import ensure_utf8_output
+
+ensure_utf8_output()  # before Typer renders help: 狸 is not in cp1252
 
 app = typer.Typer(
     name="bento",
@@ -38,7 +61,31 @@ app = typer.Typer(
         "install across AI harnesses, and inspect peers, ports & events."
     ),
 )
+backup_app = typer.Typer(
+    name="backup",
+    help="Create and verify durable SQLite control-hub backups (DUR-08).",
+)
+app.add_typer(backup_app, name="backup")
+policy_app = typer.Typer(
+    name="policy",
+    help="Compile, verify, and inspect local Google CEL policy bundles (.celbundle.jws).",
+)
+app.add_typer(policy_app, name="policy")
+receipts_app = typer.Typer(
+    name="receipts",
+    help="Verify, reconcile, and export cryptographic ExecutionReceipt ledgers (WC-04).",
+)
+app.add_typer(receipts_app, name="receipts")
+keys_app = typer.Typer(
+    name="keys",
+    help="Rotate and revoke host Ed25519 receipt signing keys in trust_root.jws & crl.jws.",
+)
+app.add_typer(keys_app, name="keys")
 console = Console()
+
+from tanukura_bento.cli_waved import register_wave_d_commands  # noqa: E402
+
+register_wave_d_commands(app)
 
 
 def mcp_stdio_entrypoint() -> None:
@@ -46,21 +93,152 @@ def mcp_stdio_entrypoint() -> None:
     raise SystemExit(run_stdio_mcp_server())
 
 
+_APP_BROWSER_CANDIDATES = (
+    "msedge",
+    "chrome",
+    "chromium",
+    "chromium-browser",
+    "google-chrome",
+)
+
+
+def _validate_loopback_host(host: str) -> str:
+    cleaned = host.strip()
+    if cleaned.lower() not in {"127.0.0.1", "localhost", "::1", "[::1]"}:
+        console.print(f"[bold red]Refusing non-loopback host[/bold red]: {cleaned!r}")
+        raise typer.Exit(code=1)
+    return cleaned
+
+
+def _resolve_app_browser(browser: str | None = None) -> str:
+    explicit = (browser or os.environ.get("BROWSER") or "").strip()
+    if explicit:
+        found = shutil.which(explicit)
+        if found:
+            return found
+        cand = Path(explicit)
+        if cand.is_file():
+            return str(cand)
+        console.print(f"[bold red]Browser binary not found[/bold red]: {explicit}")
+        raise typer.Exit(code=1)
+
+    for name in _APP_BROWSER_CANDIDATES:
+        found = shutil.which(name)
+        if found:
+            return found
+
+    if os.name == "nt":
+        win_candidates = (
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        )
+        for p in win_candidates:
+            if p.is_file():
+                return str(p)
+
+    console.print("[bold red]Browser binary not found[/bold red]: install Edge/Chrome/Chromium or pass --browser.")
+    raise typer.Exit(code=1)
+
+
+def _probe_hub_health(url: str, *, timeout_sec: float = 0.5) -> bool:
+    from tanukura_bento.auth import auth_headers
+
+    health_url = f"{url.rstrip('/')}/api/health"
+    req = urllib.request.Request(health_url, headers={"Accept": "application/json", **auth_headers()})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout_sec) as resp:
+            return resp.status < 400
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError):
+        return False
+
+
+def _launch_app_window(browser_bin: str, url: str) -> subprocess.Popen[Any]:
+    return subprocess.Popen(
+        [browser_bin, f"--app={url}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,
+    )
+
+
 @app.command()
 def hub(
     host: str = typer.Option("127.0.0.1", "--host"),
     port: int = typer.Option(DEFAULT_HUB_PORT, "--port", "-p"),
     no_browser: bool = typer.Option(False, "--no-browser"),
+    app_mode: bool = typer.Option(False, "--app", help="Open the hub in standalone Chromium/Edge --app window mode"),
+    browser: str | None = typer.Option(None, "--browser", help="Explicit browser executable for --app mode"),
 ) -> None:
     """Launch the Tanukura Bento Hub web control plane (+ `/mcp` endpoint) on port 8760."""
+    _validate_loopback_host(host)
     url = f"http://{host}:{port}"
+    browser_bin = _resolve_app_browser(browser) if app_mode else None
     console.print(f"[bold cyan]Tanukura Bento Hub[/bold cyan] v{BENTO_VERSION} starting at [link={url}]{url}[/link]")
-    if not no_browser:
+    if app_mode and browser_bin is not None:
+        def _open_app() -> None:
+            time.sleep(1.0)
+            _launch_app_window(browser_bin, url)
+        threading.Thread(target=_open_app, daemon=True).start()
+    elif not no_browser:
         def _open() -> None:
             time.sleep(1.0)
             webbrowser.open(url)
         threading.Thread(target=_open, daemon=True).start()
     uvicorn.run(create_hub_app(host=host, port=port, register_bento=True), host=host, port=port, log_level="warning")
+
+
+@app.command("app")
+def app_command(
+    ctx: typer.Context,
+    host: str = typer.Option("127.0.0.1", "--host", help="Loopback bind host"),
+    port: int = typer.Option(DEFAULT_HUB_PORT, "--port", "-p", help="Hub/bentod port"),
+    no_wait: bool = typer.Option(False, "--no-wait", help="Fail immediately if bentod/hub host is not already healthy"),
+    browser: str | None = typer.Option(None, "--browser", help="Explicit Chromium/Edge binary for --app mode"),
+) -> None:
+    """Launch Tanukura Bento Hub in standalone PWA `--app={url}` window mode."""
+    _validate_loopback_host(host)
+    home = get_bento_home()
+    port_explicit = getattr(ctx.get_parameter_source("port"), "name", "") == "COMMANDLINE"
+    host_explicit = getattr(ctx.get_parameter_source("host"), "name", "") == "COMMANDLINE"
+    if port_explicit or host_explicit:
+        url = f"http://{host}:{port}"
+    else:
+        url = read_active_endpoint(home) or f"http://{host}:{port}"
+    browser_bin = _resolve_app_browser(browser)
+
+    if no_wait:
+        if not _probe_hub_health(url, timeout_sec=0.5):
+            console.print(f"[bold red]bentod / hub host unready[/bold red] at {url}")
+            raise typer.Exit(code=1)
+    elif not _probe_hub_health(url, timeout_sec=0.5):
+        creationflags = 0
+        if os.name == "nt":
+            creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+                subprocess, "DETACHED_PROCESS", 0
+            )
+        subprocess.Popen(
+            [sys.executable, "-m", "tanukura_bento.cli", "up", "--host", host, "--port", str(port), "--no-open"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            creationflags=creationflags,
+        )
+        deadline = time.monotonic() + 8.0
+        ready = False
+        while time.monotonic() < deadline:
+            if _probe_hub_health(url, timeout_sec=0.4):
+                ready = True
+                break
+            time.sleep(0.25)
+        if not ready:
+            console.print(f"[bold red]bentod / hub host unavailable[/bold red] at {url}")
+            raise typer.Exit(code=1)
+
+    _launch_app_window(browser_bin, url)
+    console.print(f"[bold cyan]Tanukura Bento App[/bold cyan] launched at [link={url}]{url}[/link]")
 
 
 @app.command("mcp")
@@ -86,7 +264,7 @@ def mcp_command(
             f"[bold #E03E26]狸[/bold #E03E26] [bold #F4E3C1]Tanukura · Bento MCP (Streamable HTTP)[/bold #F4E3C1] "
             f"listening at [cyan]http://{host}:{port}/mcp[/cyan]"
         )
-        uvicorn.run(create_standalone_mcp_http_app(), host=host, port=port, log_level="warning")
+        uvicorn.run(create_standalone_mcp_http_app(host=host, port=port), host=host, port=port, log_level="warning")
         return
     raise SystemExit(run_stdio_mcp_server(watch_interval_sec=watch_interval))
 
@@ -115,13 +293,19 @@ def install_command(
     uninstall: bool = typer.Option(False, "--uninstall", help="Cleanly remove Tanukura · Bento from target harness(es)"),
     tools_root: str | None = typer.Option(None, "--tools-root", help="Custom tanukura-tools monorepo path override"),
     no_uc_sync: bool = typer.Option(False, "--no-uc-sync", help="Skip syncing Code Puppy Universal Constructor wrappers"),
+    target_version: str = typer.Option("auto", "--target-version", help="Code Puppy target mode: `auto`, `1.0`, or `0.0.x`"),
+    project: str | None = typer.Option(
+        None,
+        "--project",
+        help="Project root whose `.code_puppy/plugins/tanukura` is inspected by `--status` and removed by `--uninstall`",
+    ),
     json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON summary"),
 ) -> None:
     """Durably install `tanukura-bento` (MCP server, skills, slash commands & ABI-safe runtime) into AI harnesses."""
     resolved_targets: list[str] = [*(harnesses or []), *(harness or [])]
 
     if check_status:
-        audit = inspect_harness_installations()
+        audit = inspect_harness_installations(project_root=project)
         if json_out:
             typer.echo(json.dumps(audit, indent=2))
             return
@@ -145,20 +329,18 @@ def install_command(
         return
 
     if uninstall:
-        rem = uninstall_from_harnesses(resolved_targets or ["all"])
+        rem = uninstall_from_harnesses(resolved_targets or ["all"], project_root=project)
         if json_out:
             typer.echo(json.dumps(rem, indent=2))
             return
-        console.print(
-            f"[bold #E03E26]狸[/bold #E03E26] Removed Tanukura · Bento from: "
-            f"[cyan]{', '.join(rem['removed_from']) or 'none'}[/cyan]"
-        )
+        _print_uninstall_summary(rem)
         return
 
     res = install_into_harnesses(
         resolved_targets or ["auto"],
         tools_root=tools_root if tools_root else None,  # type: ignore[arg-type]
         sync_uc=not no_uc_sync,
+        target_version=target_version,
     )
     if json_out:
         typer.echo(json.dumps(res, indent=2))
@@ -196,17 +378,91 @@ def uninstall_command(
             help="Harness target(s) to uninstall (`all` if omitted).",
         ),
     ] = None,
+    project: str | None = typer.Option(
+        None,
+        "--project",
+        help="Also remove a project-scoped Code Puppy plugin from <project>/.code_puppy/plugins/tanukura",
+    ),
     json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON summary"),
 ) -> None:
     """Cleanly remove `tanukura-bento` hooks and MCP entries from target AI harness(es)."""
     resolved = [*(harnesses or []), *(harness or [])] or ["all"]
-    rem = uninstall_from_harnesses(resolved)
+    rem = uninstall_from_harnesses(resolved, project_root=project)
     if json_out:
         typer.echo(json.dumps(rem, indent=2))
         return
+    _print_uninstall_summary(rem)
+
+
+def _print_uninstall_summary(rem: dict[str, Any]) -> None:
+    """Report what the uninstall actually deleted, so a leftover folder is visible."""
     console.print(
         f"[bold #E03E26]狸[/bold #E03E26] Removed Tanukura · Bento from: "
         f"[cyan]{', '.join(rem['removed_from']) or 'none'}[/cyan]"
+    )
+    for path in rem.get("removed_paths", []):
+        console.print(f"  [dim]deleted {path}[/dim]")
+    for path in rem.get("revoked_approvals", []):
+        console.print(f"  [dim]revoked approval {path}[/dim]")
+
+
+def _run_install_puppy(
+    *,
+    puppy_home: str | None = None,
+    project: str | None = None,
+    tools_root: str | None = None,
+    no_uc_sync: bool = False,
+    target_version: str = "auto",
+    json_out: bool = False,
+) -> None:
+    res = install_into_code_puppy(
+        puppy_home=puppy_home,
+        project_root=project,
+        tools_root=tools_root,
+        sync_uc=not no_uc_sync,
+        clean_legacy_bridges=True,
+        target_version=target_version,
+    )
+    res["pup_shim"] = install_pup_shim()
+    res["pup_alias"] = install_pup_alias()
+    if json_out:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    uc_count = res.get("uc_sync", {}).get("installed_count", 0)
+    mode = res.get("target_version", "1.0")
+    uc_note = (
+        "[dim]skipped (Code Puppy 1.0 native Pax plugin)[/dim]"
+        if mode == "1.0"
+        else f"[green]{uc_count} bento.* cartridge wrappers[/green]"
+    )
+    shim = res["pup_shim"]
+    launcher_note = (
+        f"[cyan]{shim['cmd_shim']}[/cyan] — run [bold]tanukura-pup[/bold] for the splash takeover"
+        if shim.get("installed")
+        else f"[dim]skipped ({shim.get('reason', 'unknown')})[/dim]"
+    )
+    alias = res["pup_alias"]
+    alias_note = (
+        f"[cyan]{', '.join(alias['profiles'])}[/cyan] — [bold]pup[/bold] now runs the takeover"
+        if alias.get("installed")
+        else f"[dim]skipped ({alias.get('reason', 'unknown')})[/dim]"
+    )
+    trust_note = ""
+    if res.get("scope") == "project":
+        trust_note = (
+            "\n  Trust      : [green]trusted automatically[/green]"
+            if res.get("project_trusted")
+            else "\n  Trust      : Run [bold]/puppy-plugins trust tanukura[/bold] inside `pup` to activate project plugin"
+        )
+    console.print(
+        f"[bold #E03E26]狸[/bold #E03E26] [bold #F4E3C1]Tanukura · Bento Code Puppy Hub Installed ({res.get('scope', 'user')} · {mode})[/bold #F4E3C1]\n"
+        f"  Plugin Dir : [cyan]{res['plugin_dir']}[/cyan]\n"
+        f"  Config     : [cyan]{res['config_path']}[/cyan]\n"
+        f"  UC Synced  : {uc_note}"
+        f"{trust_note}\n"
+        f"  Launcher   : {launcher_note}\n"
+        f"  Alias      : {alias_note}\n"
+        f"  Triggers   : [bold]/tanukura[/bold] · [bold]/t[/bold] · [bold]/t dash[/bold] · [bold]/狸[/bold]"
     )
 
 
@@ -216,34 +472,17 @@ def install_puppy(
     project: str | None = typer.Option(None, "--project", help="Install as a Code Puppy 1.0 project-scoped plugin in <project>/.code_puppy/plugins/tanukura"),
     tools_root: str | None = typer.Option(None, "--tools-root", help="Custom tanukura-tools monorepo path override"),
     no_uc_sync: bool = typer.Option(False, "--no-uc-sync", help="Skip syncing Universal Constructor bento.* wrappers"),
+    target_version: str = typer.Option("auto", "--target-version", help="Code Puppy target mode: `auto`, `1.0`, or `0.0.x`"),
     json_out: bool = typer.Option(False, "--json", help="Emit JSON install summary"),
 ) -> None:
     """Install the unified 狸 Tanukura · Bento TUI, Command Center (`/t dash`), and cartridges into Code Puppy (`pup` 1.0 & 0.0.x)."""
-    res = install_into_code_puppy(
+    _run_install_puppy(
         puppy_home=puppy_home,
-        project_root=project,
+        project=project,
         tools_root=tools_root,
-        sync_uc=not no_uc_sync,
-        clean_legacy_bridges=True,
-    )
-    if json_out:
-        typer.echo(json.dumps(res, indent=2))
-        return
-    uc_count = res.get("uc_sync", {}).get("installed_count", 0)
-    trust_note = ""
-    if res.get("scope") == "project":
-        trust_note = (
-            "\n  Trust      : [green]trusted automatically[/green]"
-            if res.get("project_trusted")
-            else "\n  Trust      : Run [bold]/puppy-plugins trust tanukura[/bold] inside `pup` to activate project plugin"
-        )
-    console.print(
-        f"[bold #E03E26]狸[/bold #E03E26] [bold #F4E3C1]Tanukura · Bento Code Puppy Hub Installed ({res.get('scope', 'user')})[/bold #F4E3C1]\n"
-        f"  Plugin Dir : [cyan]{res['plugin_dir']}[/cyan]\n"
-        f"  Config     : [cyan]{res['config_path']}[/cyan]\n"
-        f"  UC Synced  : [green]{uc_count} bento.* cartridge wrappers[/green]"
-        f"{trust_note}\n"
-        f"  Triggers   : [bold]/tanukura[/bold] · [bold]/t[/bold] · [bold]/t dash[/bold] · [bold]/狸[/bold]"
+        no_uc_sync=no_uc_sync,
+        target_version=target_version,
+        json_out=json_out,
     )
 
 
@@ -257,6 +496,7 @@ def tui_command() -> None:
 def dash_command(
     snapshot: bool = typer.Option(False, "--snapshot", "--once", help="Print a single Command Center frame and exit"),
     plain: bool = typer.Option(False, "--plain", help="Strip ANSI colors when using `--snapshot`"),
+    view: str = typer.Option("0", "--view", help="Initial dashboard view index or name (0|overview, 1|mesh, 2|spark)"),
 ) -> None:
     """Launch the interactive 2D Command Center Dashboard (or emit a single frame with `--snapshot`)."""
     from tanukura_bento.code_puppy.dashboard import (
@@ -264,10 +504,21 @@ def dash_command(
         run_code_puppy_dashboard,
     )
 
+    v_norm = view.strip().lower()
+    if v_norm in ("2", "spark", "sparks"):
+        view_index = 2
+    elif v_norm in ("1", "mesh", "harnesses"):
+        view_index = 1
+    else:
+        try:
+            view_index = max(0, min(2, int(v_norm)))
+        except ValueError:
+            view_index = 0
+
     if snapshot:
-        typer.echo(render_code_puppy_dashboard_snapshot(plain=plain))
+        typer.echo(render_code_puppy_dashboard_snapshot(plain=plain, view_index=view_index))
         return
-    run_code_puppy_dashboard(use_terminal_session=True)
+    run_code_puppy_dashboard(use_terminal_session=True, view_index=view_index)
 
 
 @app.command("puppy")
@@ -277,7 +528,7 @@ def puppy_cli(
     """Run any `/tanukura` (`/t`) cartridge or loadout command from the Bento CLI (or `install` to wire Code Puppy)."""
     tokens = list(args or ["status"])
     if tokens[0].lower() == "install":
-        install_puppy(puppy_home=None, tools_root=None, no_uc_sync=False, json_out=False)
+        _run_install_puppy()
         return
     typer.echo(handle_tanukura_command(tokens))
 
@@ -404,6 +655,410 @@ def nodes_doctor(
             "; ".join(acts) or "inspect-only",
         )
     console.print(table)
+
+
+def _wait_for_active_endpoint(
+    home: Path,
+    *,
+    timeout_sec: float = 1.5,
+    poll_interval_sec: float = 0.025,
+) -> str | None:
+    """Poll `state/gateway.endpoint` briefly on lock contention for the lock winner to flush."""
+    deadline = time.monotonic() + timeout_sec
+    while True:
+        active = read_active_endpoint(home)
+        if active:
+            return active
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(poll_interval_sec)
+
+
+@app.command("up")
+def up_command(
+    host: str = typer.Option("127.0.0.1", "--host", help="Loopback bind host"),
+    port: int = typer.Option(DEFAULT_HUB_PORT, "--port", "-p", help="Bind port"),
+    no_open: bool = typer.Option(False, "--no-open", help="Do not open browser automatically"),
+    no_browser: bool = typer.Option(False, "--no-browser", help="Alias for --no-open"),
+) -> None:
+    """Boot the single-ingress `bentod` host (`DUR-01` lock, `DUR-02` recovery, Hub + `/c/*` proxy)."""
+    from tanukura_bento.gateway.app import create_gateway_app
+
+    home = get_bento_home()
+    sup = BentodSupervisor(bento_home=home, host=host, port=port)
+    try:
+        boot_epoch = sup.acquire_lock(host=host, port=port)
+    except (OSError, RuntimeError):
+        active = _wait_for_active_endpoint(home) or f"http://{host}:{port}"
+        console.print(f"[cyan]bentod already active[/cyan] at [link={active}]{active}[/link] (attached)")
+        return
+
+    stop_bg = threading.Event()
+    try:
+        run_recovery(home)
+        initialize_host_stores(home)
+        url = f"http://{host}:{port}"
+        append_host_lifecycle_receipt(
+            home,
+            "host.booted.v1",
+            {"boot_epoch": boot_epoch, "endpoint": url, "host": host, "port": port},
+        )
+        sync_compat_registry_snapshot(home)
+
+        def _maintenance_loop() -> None:
+            while not stop_bg.wait(60.0):
+                try:
+                    check_disk_watermarks(home)
+                    checkpoint_host_wals(home, mode="PASSIVE")
+                except Exception:
+                    continue
+
+        bg_thread = threading.Thread(target=_maintenance_loop, name="bentod-dur03", daemon=True)
+        bg_thread.start()
+
+        console.print(
+            f"[bold cyan]Tanukura bentod[/bold cyan] v{BENTO_VERSION} (boot_epoch={boot_epoch}) "
+            f"listening at [link={url}]{url}[/link]"
+        )
+        if not no_open and not no_browser:
+            def _open() -> None:
+                time.sleep(1.0)
+                webbrowser.open(url)
+            threading.Thread(target=_open, daemon=True).start()
+
+        gw_app = create_gateway_app(
+            bento_home=home,
+            host=host,
+            port=port,
+            register_bento=True,
+            supervisor=sup,
+        )
+        uvicorn.run(gw_app, host=host, port=port, log_level="warning")
+    finally:
+        stop_bg.set()
+        sup.release_lock()
+
+
+@app.command("recover")
+def recover_command(
+    json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON recovery summary"),
+) -> None:
+    """Run the 5-step idempotent `DUR-02` host crash-recovery sweep."""
+    res = run_recovery(get_bento_home())
+    if json_out:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    console.print(
+        f"[bold green]bentod recovery complete[/bold green] · "
+        f"tmp={len(res['cleaned_tmp'])} · socks={len(res['cleaned_socks'])} · "
+        f"reaped={len(res['reaped_workers'])} · spared={len(res['spared_pid_reuse'])}"
+    )
+
+
+@backup_app.command("create")
+def backup_create_command(
+    json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON backup summary"),
+) -> None:
+    """Create a durable `VACUUM INTO` snapshot of `control/hub.db` (`DUR-08`)."""
+    res = create_hub_backup(get_bento_home())
+    if json_out:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    console.print(
+        f"[bold green]Backup created[/bold green]: [cyan]{res['backup_path']}[/cyan] "
+        f"(sha256={res['sha256'][:16]}...)"
+    )
+
+
+@backup_app.command("verify")
+def backup_verify_command(
+    path: str | None = typer.Option(None, "--path", "-p", help="Explicit backup .db path to verify"),
+    json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON verification result"),
+) -> None:
+    """Verify backup integrity in an isolated temp dir (`DUR-08`); logs `RISK-BACKUP-CORRUPT` on failure."""
+    res = verify_backup(get_bento_home(), backup_path=path)
+    if json_out:
+        typer.echo(json.dumps(res, indent=2))
+    elif res.get("verified"):
+        console.print(
+            f"[bold green]Backup verified OK[/bold green]: [cyan]{res['backup_path']}[/cyan]"
+        )
+    else:
+        console.print(
+            f"[bold red]Backup verification FAILED[/bold red] ({res.get('risk_id')}): {res.get('error')}"
+        )
+    if not res.get("verified"):
+        raise typer.Exit(code=1)
+
+
+@app.command("approve")
+def approve_command(
+    approval_id: str = typer.Argument(..., help="Pending PEP-5 approval ID to sign and approve"),
+    approver: str = typer.Option("local-operator", "--approver", help="Human approver identifier"),
+    bento_home: str | None = typer.Option(None, "--bento-home", help="Override BENTO_HOME directory"),
+    json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON approval summary"),
+) -> None:
+    """Sign and approve a pending `PEP-5` human approval request in `control/hub.db`."""
+    from tanukura_bento.policy.approvals import approve_pending_approval
+
+    home = Path(bento_home).resolve() if bento_home else get_bento_home()
+    try:
+        res = approve_pending_approval(home, approval_id, approver=approver)
+    except ValueError as exc:
+        if json_out:
+            typer.echo(json.dumps({"ok": False, "approval_id": approval_id, "error": str(exc)}, indent=2))
+        else:
+            console.print(f"[bold red]Approval failed[/bold red]: {exc}")
+        raise typer.Exit(code=1) from None
+
+    if json_out:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    console.print(
+        f"[bold green]Approved PEP-5 request[/bold green] [cyan]{res['approval_id']}[/cyan] "
+        f"(sha256={res['approved_params_sha256'][:16]}...)"
+    )
+
+
+@policy_app.command("status")
+def policy_status_command(
+    bento_home: str | None = typer.Option(None, "--bento-home", help="Override BENTO_HOME directory"),
+    json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON status"),
+) -> None:
+    """Inspect active `.celbundle.jws` policy status (fail-safe read-only)."""
+    from tanukura_bento.policy.port import PolicyEngine
+
+    home = Path(bento_home).resolve() if bento_home else get_bento_home()
+    engine = PolicyEngine(bento_home=home)
+    ok, err = engine._ensure_active_bundle()
+    payload = {
+        "valid": ok,
+        "error": err,
+        "bundle_id": engine._active_bundle_id,
+        "policy_bundle_sha256": engine._active_bundle_sha256,
+        "min_accepted_bundle_epoch": engine.get_min_accepted_bundle_epoch(),
+        "bundle_path": str(engine._explicit_bundle_path or engine.default_bundle_path),
+    }
+    if json_out:
+        typer.echo(json.dumps(payload, indent=2))
+        return
+    if ok:
+        console.print(
+            f"[bold green]Policy bundle active[/bold green]: [cyan]{payload['bundle_id']}[/cyan] "
+            f"(min_epoch={payload['min_accepted_bundle_epoch']}, sha256={payload['policy_bundle_sha256'][:16]}...)"
+        )
+    else:
+        console.print(f"[bold yellow]Policy bundle fail-closed[/bold yellow]: {err}")
+
+
+@policy_app.command("verify")
+def policy_verify_command(
+    bundle: str | None = typer.Option(None, "--bundle", "-b", help="Path to .celbundle.jws (defaults to active)"),
+    bento_home: str | None = typer.Option(None, "--bento-home", help="Override BENTO_HOME directory"),
+    json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON verification result"),
+) -> None:
+    """Verify `.celbundle.jws` Ed25519 signature, staleness TTL, and epoch monotonicity."""
+    from tanukura_bento.policy.port import PolicyEngine
+
+    home = Path(bento_home).resolve() if bento_home else get_bento_home()
+    target = Path(bundle).resolve() if bundle else (home / "policy" / "active.celbundle.jws")
+    engine = PolicyEngine(bento_home=home, bundle_path=target)
+    ok, err = engine._ensure_active_bundle()
+    payload = {
+        "verified": ok,
+        "error": err,
+        "bundle_id": engine._active_bundle_id,
+        "policy_bundle_sha256": engine._active_bundle_sha256,
+        "min_accepted_bundle_epoch": engine.get_min_accepted_bundle_epoch(),
+        "bundle_path": str(target),
+    }
+    if json_out:
+        typer.echo(json.dumps(payload, indent=2))
+    elif ok:
+        console.print(f"[bold green]Policy verified OK[/bold green]: [cyan]{target}[/cyan]")
+    else:
+        console.print(f"[bold red]Policy verification FAILED[/bold red]: {err}")
+    if not ok:
+        raise typer.Exit(code=1)
+
+
+@policy_app.command("compile")
+def policy_compile_command(
+    input_path: str | None = typer.Option(None, "--input", "-i", help="JSON bundle/rules file (defaults to baseline rules)"),
+    output_path: str | None = typer.Option(None, "--output", "-o", help="Output .celbundle.jws path (defaults to active bundle)"),
+    epoch: int | None = typer.Option(None, "--epoch", help="Override bundle_epoch"),
+    bento_home: str | None = typer.Option(None, "--bento-home", help="Override BENTO_HOME directory"),
+    json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON compile result"),
+) -> None:
+    """Compile CEL rules and sign a `.celbundle.jws` bundle with Ed25519."""
+    from tanukura_bento.policy.cel_engine import DEFAULT_BUNDLE_ID, DEFAULT_CEL_RULES, compile_cel
+    from tanukura_bento.policy.port import PolicyEngine
+    from tanukura_bento.storage.atomic import atomic_write_text
+
+    home = Path(bento_home).resolve() if bento_home else get_bento_home()
+    engine = PolicyEngine(bento_home=home)
+    spec_data: dict[str, object] = {}
+    if input_path:
+        spec_data = json.loads(Path(input_path).read_text(encoding="utf-8"))
+
+    rules = list(spec_data.get("rules") if isinstance(spec_data.get("rules"), list) else DEFAULT_CEL_RULES)  # type: ignore[arg-type]
+    for r in rules:
+        if isinstance(r, dict) and r.get("condition"):
+            compile_cel(str(r["condition"]))
+
+    eff_epoch = int(epoch if epoch is not None else spec_data.get("bundle_epoch", max(1, engine.get_min_accepted_bundle_epoch())))
+    jws = engine.build_signed_test_bundle(
+        bundle_epoch=eff_epoch,
+        bundle_id=str(spec_data.get("bundle_id") or DEFAULT_BUNDLE_ID),
+        rules=rules,  # type: ignore[arg-type]
+    )
+    if output_path:
+        out_p = Path(output_path).resolve()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(out_p, jws + "\n")
+        res = {
+            "compiled": True,
+            "bundle_epoch": eff_epoch,
+            "rule_count": len(rules),
+            "output_path": str(out_p),
+        }
+    else:
+        res = engine.load_signed_bundle(jws)
+        res["compiled"] = True
+
+    if json_out:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    console.print(f"[bold green]Compiled & signed CEL bundle[/bold green] (epoch={eff_epoch}, rules={len(rules)})")
+
+
+@receipts_app.command("verify")
+def receipts_verify_command(
+    ledger: str | None = typer.Option(
+        None,
+        "--ledger",
+        "-l",
+        help="Path to ledger .db file OR receipts/ directory (defaults to ${BENTO_HOME}/receipts).",
+    ),
+    trust_root: str | None = typer.Option(
+        None,
+        "--trust-root",
+        help="Path to trust_root.jws manifest (defaults alongside ledger).",
+    ),
+    anchors: str | None = typer.Option(
+        None,
+        "--anchors",
+        help="Optional path to external anchors.jsonl witness log.",
+    ),
+    from_seq: int = typer.Option(0, "--from-seq", help="Verify receipts starting from sequence number."),
+    json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON verification report"),
+) -> None:
+    """Offline 6-step verification of ledger `.db` / `.jsonl.zst` segments and `trust_root.jws`."""
+    from tanukura_bento.receipts.verify import verify_ledger
+
+    target = Path(ledger).resolve() if ledger else (get_bento_home() / "receipts")
+    res = verify_ledger(
+        target,
+        trust_root_path=trust_root,
+        anchors_path=anchors,
+        from_seq=from_seq,
+    )
+    if json_out:
+        typer.echo(json.dumps(res, indent=2))
+    elif res.get("verified"):
+        console.print(
+            f"[bold green]ReceiptLedger verified OK[/bold green] "
+            f"(receipts={res['verified_count']}, seq={res['first_seq']}..{res['last_seq']})"
+        )
+    else:
+        err_str = "; ".join(res.get("errors") or ["VERIFY_ERR_UNKNOWN"])
+        console.print(f"[bold red]ReceiptLedger verification FAILED[/bold red]: {err_str}")
+    if not res.get("verified"):
+        raise typer.Exit(code=1)
+
+
+@receipts_app.command("reconcile")
+def receipts_reconcile_command(
+    bento_home: str | None = typer.Option(None, "--bento-home", help="Override BENTO_HOME directory"),
+    json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON reconciliation summary"),
+) -> None:
+    """Reconcile external anchors, sealed segments, and `DUR-10` outbox cursors."""
+    from tanukura_bento.receipts.outbox import reconcile_ledger
+
+    home = Path(bento_home).resolve() if bento_home else get_bento_home()
+    res = reconcile_ledger(home)
+    if json_out:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    console.print(
+        f"[bold green]ReceiptLedger reconciled[/bold green] "
+        f"(local_max_seq={res['local_max_seq']}, anchored_last_seq={res['anchored_last_seq']}, "
+        f"rollback_reconciled={res['rollback_reconciled']})"
+    )
+
+
+@receipts_app.command("export")
+def receipts_export_command(
+    workflow_run_id: str = typer.Option("", "--workflow-run-id", help="Filter exported receipts by workflow_run_id"),
+    fmt: str = typer.Option("intoto", "--format", help="Export format: intoto or jsonl"),
+    bento_home: str | None = typer.Option(None, "--bento-home", help="Override BENTO_HOME directory"),
+    json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON evidence bundle"),
+) -> None:
+    """Export signed in-toto ExecutionReceipt evidence bundle."""
+    from tanukura_bento.receipts.ledger import ReceiptLedger
+
+    home = Path(bento_home).resolve() if bento_home else get_bento_home()
+    ledger = ReceiptLedger(bento_home=home)
+    try:
+        res = ledger.export_evidence(workflow_run_id=workflow_run_id, fmt=fmt)
+    finally:
+        ledger.close()
+    if json_out or fmt == "intoto":
+        typer.echo(json.dumps(res, indent=2))
+        return
+    for stmt in res["statements"]:
+        typer.echo(json.dumps(stmt, sort_keys=True, ensure_ascii=False))
+
+
+@keys_app.command("rotate")
+def keys_rotate_command(
+    bento_home: str | None = typer.Option(None, "--bento-home", help="Override BENTO_HOME directory"),
+    json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON key rotation summary"),
+) -> None:
+    """Rotate host Ed25519 signing key (`key.rotated.v1` dual-signed in `trust_root.jws`)."""
+    from tanukura_bento.receipts.keys import rotate_host_key
+
+    home = Path(bento_home).resolve() if bento_home else get_bento_home()
+    res = rotate_host_key(home)
+    if json_out:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    console.print(
+        f"[bold green]Rotated host signing key[/bold green]: "
+        f"[cyan]{res['old_kid']}[/cyan] -> [cyan]{res['new_kid']}[/cyan] (effective_seq={res['effective_seq']})"
+    )
+
+
+@keys_app.command("revoke")
+def keys_revoke_command(
+    kid: str = typer.Option(..., "--kid", help="Key ID (RFC 7638 thumbprint) to revoke"),
+    compromised_at_seq: int = typer.Option(..., "--compromised-at-seq", help="Last valid sequence number before compromise"),
+    reason: str = typer.Option("compromised", "--reason", help="Revocation reason"),
+    bento_home: str | None = typer.Option(None, "--bento-home", help="Override BENTO_HOME directory"),
+    json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON revocation summary"),
+) -> None:
+    """Revoke *kid* effective ``seq > compromised_at_seq`` in `trust_root.jws` and `crl.jws`."""
+    from tanukura_bento.receipts.keys import revoke_key
+
+    home = Path(bento_home).resolve() if bento_home else get_bento_home()
+    res = revoke_key(home, kid=kid, compromised_at_seq=compromised_at_seq, reason=reason)
+    if json_out:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    console.print(
+        f"[bold yellow]Revoked key[/bold yellow] [cyan]{res['kid']}[/cyan] "
+        f"(compromised_at_seq={res['compromised_at_seq']})"
+    )
 
 
 if __name__ == "__main__":

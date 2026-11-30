@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import concurrent.futures
 import importlib
+import importlib.util
 import json
 import os
 import re
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -18,7 +20,7 @@ import webbrowser
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, overload
 
 from tanukura_bento.code_puppy._tui_bridge import ensure_tanukura_tui_on_path
 from tanukura_bento.code_puppy.bento_ui import (
@@ -45,6 +47,7 @@ from tanukura_bento.code_puppy.themes import (
     normalize_hex_color,
 )
 from tanukura_bento.manifest import BENTO_PORTS, get_bento_home
+from tanukura_bento.storage.atomic import atomic_write_text
 
 
 @dataclass(frozen=True)
@@ -70,7 +73,7 @@ class SubcommandSpec:
 
 @dataclass(frozen=True)
 class CartridgeSpec:
-    """Canonical metadata for one of the 8 `tanukura-tools` cartridges."""
+    """Canonical metadata for one of the 9 `tanukura-tools` cartridges."""
 
     id: str
     name: str
@@ -189,6 +192,17 @@ CARTRIDGES: tuple[CartridgeSpec, ...] = (
         domain="Hardware-Isolated MicroVMs & Single-Binary K8s",
         standards_summary="SmolVM MicroVM (WHPX/KVM/HVF), OCI 1.1, OASIS VIRTIO 1.2, K3s & K0s",
         visual_feedback="VM Fleet & Model-RAM Topology Card PNG with 0-MB stopped VM reclaim",
+        default_enabled=False,
+    ),    CartridgeSpec(
+        id="axiom-arbiter",
+        name="Axiom Arbiter",
+        cli_alias="aarbiter",
+        module="axiom_arbiter.code_puppy_plugin",
+        slash_commands=("axiom",),
+        uc_files=(),
+        domain="Formal Proofs & Empirical Claim Verification",
+        standards_summary="Lean 4 kernel axioms (propext, Classical.choice, Quot.sound), seeded numerical sandbox",
+        visual_feedback="4-panel Proof & Verification Audit Card PNG (DAG, axioms, convergence, provenance)",
         default_enabled=False,
     ),
 )
@@ -395,6 +409,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "wave_animation": True,                # Animate Wagara canvas patterns
     "wave_count": DEFAULT_WAVE_COUNT,      # 1..4 concurrent Seigaiha wave rows (default 2, random 0.5-8s)
     "rain_intensity": DEFAULT_RAIN_INTENSITY,  # "mist" | "sprinkles" | "shower" | "storm" | "downpour"
+    "hidden_drawer_panels": [],            # drawer sections turned off with ctrl+f / ctrl+t
 }
 
 TOKEN_CEILING_CHOICES: tuple[int, ...] = (0, 2500, 4000, 6000, 8500)
@@ -468,6 +483,130 @@ def get_puppy_home(puppy_home: Path | None = None) -> Path:
     if xdg_cfg:
         return (Path(xdg_cfg) / "code_puppy").resolve()
     return (Path.home() / ".code_puppy").resolve()
+
+
+def _safe_has_module(module_name: str) -> bool:
+    """Safely test whether `module_name` is available without failing on `sys.modules[name] = None`."""
+    if module_name in sys.modules:
+        return sys.modules[module_name] is not None
+    try:
+        return importlib.util.find_spec(module_name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def detect_code_puppy_target_version(
+    puppy_home: Path | None = None,
+    *,
+    target_version: str = "auto",
+    inspect_existing: bool = False,
+) -> Literal["1.0", "0.0.x"]:
+    """Detect whether to target Code Puppy 1.0 (native Pax) or 0.0.x (legacy `register_callbacks.py`)."""
+    raw = str(target_version or "auto").strip().lower()
+    if raw in ("1.0", "1", "v1", "pax"):
+        return "1.0"
+    if raw in ("0.0.x", "0", "0.0", "legacy"):
+        return "0.0.x"
+    if raw != "auto":
+        raise ValueError(f"Unsupported target_version {target_version!r}; expected 'auto', '1.0', or '0.0.x'.")
+
+    env_target = os.environ.get("TANUKURA_CODE_PUPPY_TARGET", "").strip().lower()
+    if env_target in ("1.0", "1", "v1", "pax"):
+        return "1.0"
+    if env_target in ("0.0.x", "0", "0.0", "legacy"):
+        return "0.0.x"
+
+    home = get_puppy_home(puppy_home)
+    if inspect_existing:
+        tanukura_dir = home / "plugins" / "tanukura"
+        reg_file = tanukura_dir / "register_callbacks.py"
+        init_file = tanukura_dir / "__init__.py"
+        if reg_file.is_file():
+            return "0.0.x"
+        if init_file.is_file():
+            try:
+                init_txt = init_file.read_text(encoding="utf-8", errors="replace")
+                if "TanukuraBentoPlugin" in init_txt or "TanukuraPlugin" in init_txt:
+                    return "1.0"
+            except OSError:
+                pass
+
+    has_pax = _safe_has_module("pydantic_ai_pax")
+    has_0x_cmd_reg = _safe_has_module("code_puppy.command_line.command_registry")
+    if has_0x_cmd_reg and not has_pax:
+        return "0.0.x"
+    if has_pax:
+        return "1.0"
+    if shutil.which("pup") is not None:
+        return "1.0"
+    if (home / "config.db").is_file():
+        return "1.0"
+    return "0.0.x"
+
+
+def is_code_puppy_v1(
+    puppy_home: Path | None = None,
+    *,
+    target_version: str = "auto",
+    inspect_existing: bool = False,
+) -> bool:
+    """Return `True` when targeting Code Puppy 1.0 (`pydantic-ai-pax` / `pup`)."""
+    return (
+        detect_code_puppy_target_version(
+            puppy_home,
+            target_version=target_version,
+            inspect_existing=inspect_existing,
+        )
+        == "1.0"
+    )
+
+
+def get_puppy_runtime_state_dir(puppy_home: Path | None = None) -> Path:
+    """Return Code Puppy 1.0's runtime state dir (`$XDG_STATE_HOME/code_puppy` or `<puppy_home>/state`).
+
+    `TANUKURA_PUPPY_HOME` points at the *config* home (`$XDG_CONFIG_HOME/code_puppy`), so an explicit
+    `XDG_STATE_HOME` wins: Code Puppy keeps mutable state (workspaces, sessions) out of config.
+    """
+    if puppy_home is not None:
+        return (Path(puppy_home).resolve() / "state").resolve()
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    if xdg_state:
+        return (Path(xdg_state) / "code_puppy").resolve()
+    override = os.environ.get("TANUKURA_PUPPY_HOME", "").strip()
+    if override:
+        return (Path(override).resolve() / "state").resolve()
+    return (get_puppy_home() / "state").resolve()
+
+
+def resolve_pax_workspace_registry_dir(puppy_home: Path | None = None) -> Path:
+    """Return Pax's workspace registry path (`<runtime_state_dir>/workspaces/registry`)."""
+    return get_puppy_runtime_state_dir(puppy_home) / "workspaces" / "registry"
+
+
+def get_pax_workspaces_dir(puppy_home: Path | None = None) -> Path:
+    """Alias for `resolve_pax_workspace_registry_dir()`."""
+    return resolve_pax_workspace_registry_dir(puppy_home)
+
+
+def list_pax_workspaces(puppy_home: Path | None = None) -> list[dict[str, Any]]:
+    """Read Pax workspace records from `<runtime_state_dir>/workspaces/registry/<ID>/workspace.json`."""
+    reg_dir = resolve_pax_workspace_registry_dir(puppy_home)
+    if not reg_dir.is_dir():
+        return []
+    records: list[dict[str, Any]] = []
+    for child in sorted(reg_dir.iterdir(), key=lambda p: p.name):
+        if not child.is_dir():
+            continue
+        ws_file = child / "workspace.json"
+        if not ws_file.is_file():
+            continue
+        try:
+            parsed = json.loads(ws_file.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                records.append(parsed)
+        except Exception:
+            continue
+    return records
 
 
 def config_file_path(puppy_home: Path | None = None) -> Path:
@@ -641,18 +780,12 @@ def save_config(cfg: dict[str, Any], puppy_home: Path | None = None) -> Path:
     """Atomically write `config.json` (and mirror to canonical `%APPDATA%/tanukura/bento/loadout.json` on host)."""
     serialized = json.dumps(cfg, indent=2) + "\n"
     path = config_file_path(puppy_home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(serialized, encoding="utf-8")
-    tmp.replace(path)
+    atomic_write_text(path, serialized)
 
     if puppy_home is None and not os.environ.get("TANUKURA_PUPPY_HOME", "").strip():
         try:
             bento_path = canonical_loadout_path()
-            bento_path.parent.mkdir(parents=True, exist_ok=True)
-            b_tmp = bento_path.with_suffix(".json.tmp")
-            b_tmp.write_text(serialized, encoding="utf-8")
-            b_tmp.replace(bento_path)
+            atomic_write_text(bento_path, serialized)
         except OSError:
             pass
     return path
@@ -1054,7 +1187,7 @@ def _rewrite_uc_enabled_flag(file_path: Path, enabled: bool) -> bool:
     if count == 0:
         return False
     if new_content != content:
-        file_path.write_text(new_content, encoding="utf-8")
+        atomic_write_text(file_path, new_content)
     return True
 
 
@@ -1067,18 +1200,22 @@ def _uc_bento_dirs(puppy_home: Path | None = None) -> list[Path]:
 
 
 def sync_uc_enabled_flags(cfg: dict[str, Any], puppy_home: Path | None = None) -> list[str]:
-    """Update `TOOL_META['enabled']` across UC `bento/*.py` files to match `cfg`."""
+    """Update `TOOL_META['enabled']` across UC `bento/*.py` files to match `cfg` (0.0.x only)."""
+    uc_dirs = _uc_bento_dirs(puppy_home)
+    if is_code_puppy_v1(puppy_home, inspect_existing=True) and not any(d.exists() for d in uc_dirs):
+        return []
+
     updated: list[str] = []
     enabled_map = cfg.get("enabled_cartridges", {})
     for spec in CARTRIDGES:
         is_on = bool(enabled_map.get(spec.id, spec.default_enabled))
-        for bento_dir in _uc_bento_dirs(puppy_home):
+        for bento_dir in uc_dirs:
             for uc_file in spec.uc_files:
                 target = bento_dir / uc_file
                 if _rewrite_uc_enabled_flag(target, is_on):
                     updated.append(str(target))
 
-    if puppy_home is None:
+    if puppy_home is None and not is_code_puppy_v1(puppy_home, inspect_existing=True):
         try:
             from code_puppy.universal_constructor_provider import (
                 get_universal_constructor_provider,
@@ -1093,7 +1230,14 @@ def sync_uc_enabled_flags(cfg: dict[str, Any], puppy_home: Path | None = None) -
 
 
 def reload_active_puppy_agent() -> bool:
-    """Reload the active Code Puppy agent so updated tool/prompt loadouts take effect immediately."""
+    """Reload active Pax plugin hosts (1.0) or legacy Code Puppy agent (0.0.x)."""
+    try:
+        from tanukura_bento.code_puppy.pax_plugin import reload_active_pax_hosts
+
+        if reload_active_pax_hosts():
+            return True
+    except Exception:
+        pass
     try:
         from code_puppy.agents.agent_manager import get_current_agent
 
@@ -1216,7 +1360,7 @@ def sync_all_cartridges_to_uc(
                     src_file = tools_bento / uc_name
                     if src_file.exists():
                         dst_file = uc_bento / uc_name
-                        dst_file.write_text(src_file.read_text(encoding="utf-8"), encoding="utf-8")
+                        atomic_write_text(dst_file, src_file.read_text(encoding="utf-8"))
                         installed_files.append(str(dst_file))
         except Exception as exc:
             errors[spec.id] = str(exc)
@@ -1265,19 +1409,39 @@ def _check_uc_file_health(uc_path: Path, expected_enabled: bool) -> list[str]:
     return issues
 
 
+@overload
 def get_cartridge_stats(
     spec: CartridgeSpec,
     cfg: dict[str, Any] | None = None,
     puppy_home: Path | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]: ...
+
+
+@overload
+def get_cartridge_stats(
+    spec: None = None,
+    cfg: dict[str, Any] | None = None,
+    puppy_home: Path | None = None,
+) -> list[dict[str, Any]]: ...
+
+
+def get_cartridge_stats(
+    spec: CartridgeSpec | None = None,
+    cfg: dict[str, Any] | None = None,
+    puppy_home: Path | None = None,
+) -> dict[str, Any] | list[dict[str, Any]]:
     """Compute live cartridge status, deterministic health (`ok|warning|error|off`), and token weight."""
     active_cfg = cfg if cfg is not None else load_config(puppy_home)
+    if spec is None:
+        return [get_cartridge_stats(s, active_cfg, puppy_home) for s in CARTRIDGES]
+
     enabled = bool(active_cfg.get("enabled_cartridges", {}).get(spec.id, spec.default_enabled))
     tool_names, est_tokens, load_error = _cartridge_tool_and_prompt_meta(spec)
 
     home = get_puppy_home(puppy_home)
     uc_dir = home / "plugins" / "universal_constructor" / "bento"
     uc_present = all((uc_dir / f).exists() for f in spec.uc_files)
+    is_v1 = is_code_puppy_v1(puppy_home, inspect_existing=True)
 
     issues: list[str] = []
     if not enabled:
@@ -1286,7 +1450,8 @@ def get_cartridge_stats(
         health = "error"
         issues.append(load_error)
     else:
-        if active_cfg.get("sync_uc_tools", True):
+        # Universal Constructor wrappers belong to Code Puppy 0.0.x only; do not warn on 1.0 (Pax).
+        if not is_v1 and active_cfg.get("sync_uc_tools", True):
             for f in spec.uc_files:
                 issues.extend(_check_uc_file_health(uc_dir / f, expected_enabled=True))
         health = "warning" if issues else "ok"
@@ -1298,6 +1463,7 @@ def get_cartridge_stats(
         "enabled": enabled,
         "health": health,
         "issues": issues,
+        "warnings": list(issues),
         "slash_commands": spec.slash_commands,
         "uc_files": spec.uc_files,
         "uc_synced": uc_present,
@@ -1413,6 +1579,8 @@ def probe_bento_services(timeout_sec: float = 0.18, *, puppy_home: Path | None =
 
 def read_recent_bento_events(limit: int = 10) -> list[dict[str, Any]]:
     """Read recent cross-app events from Bento's SQLite WAL `events.db`."""
+    if limit <= 0:
+        return []
     db_path = get_bento_home() / "events.db"
     if not db_path.exists():
         return []
@@ -1420,18 +1588,24 @@ def read_recent_bento_events(limit: int = 10) -> list[dict[str, Any]]:
         conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=0.5)
         try:
             cur = conn.execute(
-                "SELECT topic, source_app, timestamp, payload_json FROM bento_events ORDER BY seq DESC LIMIT ?",
-                (limit,),
+                "SELECT topic, source_app, timestamp, payload FROM bento_events ORDER BY seq DESC LIMIT ?",
+                (int(limit),),
             )
             rows = cur.fetchall()
         finally:
             conn.close()
         events: list[dict[str, Any]] = []
-        for topic, source_app, timestamp, payload_json in reversed(rows):
+        for topic, source_app, timestamp, raw_payload in reversed(rows):
             try:
-                payload = json.loads(payload_json) if payload_json else {}
+                parsed = json.loads(raw_payload) if raw_payload else {}
+                if isinstance(parsed, dict) and "payload" in parsed and isinstance(parsed["payload"], dict):
+                    payload: dict[str, Any] = parsed["payload"]
+                elif isinstance(parsed, dict):
+                    payload = parsed
+                else:
+                    payload = {"raw": str(raw_payload)}
             except Exception:
-                payload = {"raw": str(payload_json)}
+                payload = {"raw": str(raw_payload)}
             events.append(
                 {
                     "topic": str(topic),

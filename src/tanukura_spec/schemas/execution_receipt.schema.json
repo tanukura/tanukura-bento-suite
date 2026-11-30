@@ -1,0 +1,791 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "ExecutionReceiptPredicate": {
+      "additionalProperties": false,
+      "description": "Predicate payload for an in-toto v1.0 ExecutionReceipt statement.",
+      "properties": {
+        "receipt_id": {
+          "default": "",
+          "title": "Receipt Id",
+          "type": "string"
+        },
+        "ledger_instance_uuid": {
+          "default": "",
+          "title": "Ledger Instance Uuid",
+          "type": "string"
+        },
+        "tenant_id": {
+          "default": "tnt_default",
+          "title": "Tenant Id",
+          "type": "string"
+        },
+        "workspace_id": {
+          "default": "ws_local",
+          "title": "Workspace Id",
+          "type": "string"
+        },
+        "workflow_run_id": {
+          "default": "",
+          "title": "Workflow Run Id",
+          "type": "string"
+        },
+        "parent_receipt_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Receipt Id"
+        },
+        "seq": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "prev_receipt_sha256": {
+          "default": "",
+          "title": "Prev Receipt Sha256",
+          "type": "string"
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "enum": [
+                "ALLOW",
+                "DENY",
+                "ALLOW_WITH_APPROVAL"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decision"
+        },
+        "timestamp": {
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "hlc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HLCStamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "cartridge_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cartridge Id"
+        },
+        "capability": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Capability"
+        },
+        "operation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Operation"
+        },
+        "input_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Sha256"
+        },
+        "output_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Sha256"
+        },
+        "actor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReceiptActor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "inputs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReceiptInputs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "artifacts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReceiptArtifacts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "governance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReceiptGovernance"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "telemetry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReceiptTelemetry"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "merkle_batch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReceiptMerkleBatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "ExecutionReceiptPredicate",
+      "type": "object"
+    },
+    "HLCStamp": {
+      "additionalProperties": false,
+      "description": "Monotonic Hybrid Logical Clock stamp (`DUR-09`).",
+      "properties": {
+        "wall_epoch_ms": {
+          "minimum": 0,
+          "title": "Wall Epoch Ms",
+          "type": "integer"
+        },
+        "logical": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Logical",
+          "type": "integer"
+        },
+        "boot_epoch": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Boot Epoch",
+          "type": "integer"
+        },
+        "clock_skew_ms": {
+          "default": 0,
+          "title": "Clock Skew Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "wall_epoch_ms"
+      ],
+      "title": "HLCStamp",
+      "type": "object"
+    },
+    "InTotoSubject": {
+      "additionalProperties": false,
+      "description": "Subject entry inside an in-toto v1.0 Statement.",
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "digest": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "minProperties": 1,
+          "title": "Digest",
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "title": "InTotoSubject",
+      "type": "object"
+    },
+    "ReceiptActor": {
+      "additionalProperties": false,
+      "description": "Actor section of an ExecutionReceipt predicate.",
+      "properties": {
+        "principal_hash": {
+          "default": "",
+          "title": "Principal Hash",
+          "type": "string"
+        },
+        "spiffe_id": {
+          "default": "",
+          "title": "Spiffe Id",
+          "type": "string"
+        },
+        "cartridge_id": {
+          "minLength": 1,
+          "title": "Cartridge Id",
+          "type": "string"
+        },
+        "cartridge_version": {
+          "default": "0.1.0",
+          "title": "Cartridge Version",
+          "type": "string"
+        },
+        "cartridge_digest": {
+          "default": "",
+          "title": "Cartridge Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cartridge_id"
+      ],
+      "title": "ReceiptActor",
+      "type": "object"
+    },
+    "ReceiptArtifacts": {
+      "additionalProperties": false,
+      "description": "Artifacts section of an ExecutionReceipt predicate.",
+      "properties": {
+        "model_id": {
+          "default": "",
+          "title": "Model Id",
+          "type": "string"
+        },
+        "model_sha256": {
+          "default": "",
+          "title": "Model Sha256",
+          "type": "string"
+        },
+        "sandbox_profile": {
+          "default": "",
+          "title": "Sandbox Profile",
+          "type": "string"
+        },
+        "output_sha256": {
+          "default": "",
+          "title": "Output Sha256",
+          "type": "string"
+        }
+      },
+      "title": "ReceiptArtifacts",
+      "type": "object"
+    },
+    "ReceiptGovernance": {
+      "additionalProperties": false,
+      "description": "Governance section of an ExecutionReceipt predicate.",
+      "properties": {
+        "policy_engine": {
+          "default": "google-cel-v1",
+          "title": "Policy Engine",
+          "type": "string"
+        },
+        "policy_bundle_id": {
+          "default": "",
+          "title": "Policy Bundle Id",
+          "type": "string"
+        },
+        "policy_bundle_sha256": {
+          "default": "",
+          "title": "Policy Bundle Sha256",
+          "type": "string"
+        },
+        "policy_decision": {
+          "default": "ALLOW",
+          "enum": [
+            "ALLOW",
+            "DENY",
+            "ALLOW_WITH_APPROVAL"
+          ],
+          "title": "Policy Decision",
+          "type": "string"
+        },
+        "human_approval_jws_thumbprint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Human Approval Jws Thumbprint"
+        },
+        "eval_status": {
+          "default": "PASS",
+          "title": "Eval Status",
+          "type": "string"
+        }
+      },
+      "title": "ReceiptGovernance",
+      "type": "object"
+    },
+    "ReceiptInputs": {
+      "additionalProperties": false,
+      "description": "Inputs section of an ExecutionReceipt predicate.",
+      "properties": {
+        "operation": {
+          "minLength": 1,
+          "title": "Operation",
+          "type": "string"
+        },
+        "input_sha256": {
+          "title": "Input Sha256",
+          "type": "string"
+        },
+        "taint_level": {
+          "$ref": "#/$defs/TaintLevel",
+          "default": "TRUSTED_USER"
+        },
+        "idempotency_key": {
+          "default": "",
+          "title": "Idempotency Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation",
+        "input_sha256"
+      ],
+      "title": "ReceiptInputs",
+      "type": "object"
+    },
+    "ReceiptMerkleBatch": {
+      "additionalProperties": false,
+      "description": "Merkle batch inclusion metadata for an ExecutionReceipt predicate.",
+      "properties": {
+        "batch_id": {
+          "minLength": 1,
+          "title": "Batch Id",
+          "type": "string"
+        },
+        "batch_merkle_root": {
+          "minLength": 1,
+          "title": "Batch Merkle Root",
+          "type": "string"
+        },
+        "merkle_inclusion_proof": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Merkle Inclusion Proof",
+          "type": "array"
+        }
+      },
+      "required": [
+        "batch_id",
+        "batch_merkle_root"
+      ],
+      "title": "ReceiptMerkleBatch",
+      "type": "object"
+    },
+    "ReceiptSignatures": {
+      "additionalProperties": false,
+      "description": "Dual worker + host signatures on an ExecutionReceipt.",
+      "properties": {
+        "worker_claim": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignatureEntry"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "host_attestation": {
+          "$ref": "#/$defs/SignatureEntry"
+        }
+      },
+      "required": [
+        "host_attestation"
+      ],
+      "title": "ReceiptSignatures",
+      "type": "object"
+    },
+    "ReceiptTelemetry": {
+      "additionalProperties": false,
+      "description": "Telemetry section of an ExecutionReceipt predicate.",
+      "properties": {
+        "duration_ms": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "tokens_in": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Tokens In",
+          "type": "integer"
+        },
+        "tokens_out": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Tokens Out",
+          "type": "integer"
+        },
+        "estimated_cost_usd": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Estimated Cost Usd",
+          "type": "number"
+        }
+      },
+      "title": "ReceiptTelemetry",
+      "type": "object"
+    },
+    "SignatureEntry": {
+      "additionalProperties": false,
+      "description": "RFC 7515 JWS signature wrapper.",
+      "properties": {
+        "alg": {
+          "default": "EdDSA",
+          "minLength": 1,
+          "title": "Alg",
+          "type": "string"
+        },
+        "kid": {
+          "minLength": 1,
+          "title": "Kid",
+          "type": "string"
+        },
+        "jws": {
+          "minLength": 1,
+          "title": "Jws",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kid",
+        "jws"
+      ],
+      "title": "SignatureEntry",
+      "type": "object"
+    },
+    "TaintLevel": {
+      "description": "Ordered 4-level security taint lattice.\n\nLattice ordering:\n    TRUSTED_SYSTEM < TRUSTED_USER < UNTRUSTED_INTERNAL < UNTRUSTED_EXTERNAL",
+      "enum": [
+        "TRUSTED_SYSTEM",
+        "TRUSTED_USER",
+        "UNTRUSTED_INTERNAL",
+        "UNTRUSTED_EXTERNAL"
+      ],
+      "title": "TaintLevel",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Cryptographic ExecutionReceipt supporting both in-toto v1.0 Statements and compact ledger records.",
+  "properties": {
+    "_type": {
+      "anyOf": [
+        {
+          "const": "https://in-toto.io/Statement/v1",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Type"
+    },
+    "subject": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/InTotoSubject"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Subject"
+    },
+    "predicateType": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Predicatetype"
+    },
+    "predicate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExecutionReceiptPredicate"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "signatures": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReceiptSignatures"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "receipt_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Receipt Id"
+    },
+    "seq": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Seq"
+    },
+    "cartridge_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cartridge Id"
+    },
+    "capability": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Capability"
+    },
+    "input_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Input Sha256"
+    },
+    "output_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Sha256"
+    },
+    "prev_receipt_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Prev Receipt Sha256"
+    },
+    "batch_merkle_root": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Batch Merkle Root"
+    },
+    "merkle_inclusion_proof": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Merkle Inclusion Proof"
+    },
+    "host_attestation": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Host Attestation"
+    },
+    "timestamp": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Timestamp"
+    },
+    "hlc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HLCStamp"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "taint_level": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TaintLevel"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "policy_decision": {
+      "anyOf": [
+        {
+          "enum": [
+            "ALLOW",
+            "DENY",
+            "ALLOW_WITH_APPROVAL"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Policy Decision"
+    }
+  },
+  "title": "ExecutionReceipt",
+  "type": "object"
+}

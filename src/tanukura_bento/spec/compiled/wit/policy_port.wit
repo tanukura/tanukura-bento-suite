@@ -1,0 +1,82 @@
+package tanukura:policy-port@0.1.0;
+
+interface policy-port-types {
+  variant request-value {
+    policy-evaluate-request(policy-evaluate-request),
+    policy-broker-secret-request(policy-broker-secret-request),
+    policy-request-approval-request(policy-request-approval-request),
+    policy-check-quota-request(policy-check-quota-request),
+  }
+
+  variant response-value {
+    policy-decision(policy-decision),
+    policy-broker-secret-response(policy-broker-secret-response),
+    policy-request-approval-response(policy-request-approval-response),
+    policy-check-quota-response(policy-check-quota-response),
+  }
+
+  record policy-port {
+    operation: string,
+    request: request-value,
+    response: option<response-value>,
+    contract-id: option<string>,
+    timeout-ms: option<s64>,
+    idempotent: option<bool>,
+    receipt-type: option<string>,
+  }
+
+  record policy-broker-secret-request {
+    cartridge-id: string,
+    scope: string,
+    purpose: option<string>,
+  }
+
+  record policy-broker-secret-response {
+    granted: bool,
+    secret-ref: string,
+    expires-epoch-ms: s64,
+  }
+
+  record policy-check-quota-request {
+    cartridge-id: string,
+    cost-estimate-usd: option<f64>,
+    gpu-vram-mb: option<s64>,
+  }
+
+  record policy-check-quota-response {
+    within-quota: bool,
+    remaining-usd-per-hour: f64,
+    remaining-vram-mb: s64,
+  }
+
+  record policy-decision {
+    decision: string,
+    policy-bundle-id: option<string>,
+    policy-bundle-sha256: option<string>,
+    reason-code: option<string>,
+    reason: option<string>,
+    rule-id: option<string>,
+    violated-rule-id: option<string>,
+    approval-token-id: option<string>,
+  }
+
+  record policy-evaluate-request {
+    cartridge-id: string,
+    operation: string,
+    target-resource: string,
+    taint-level: option<string>,
+    cost-estimate-usd: option<f64>,
+  }
+
+  record policy-request-approval-request {
+    cartridge-id: string,
+    operation: string,
+    params-sha256: string,
+    reason: option<string>,
+  }
+
+  record policy-request-approval-response {
+    approval-request-id: string,
+    status: string,
+  }
+}

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from tanukura_bento.code_puppy.bento_editor import held_pax_screen
 from tanukura_bento.code_puppy.bento_ui import (
     BORDER_ZINC,
     DEFAULT_LOOK_STYLE_ID,
@@ -2119,7 +2120,13 @@ def run_control_center_flow(
 
 @contextlib.contextmanager
 def _host_or_standalone_session() -> Iterator[None]:
-    """Use Code Puppy 0.0.x `menu_session()` when available, else Bento's own VT session."""
+    """Use Code Puppy 0.0.x `menu_session()` when available, else Bento's own VT session.
+
+    A host that knows pax holds the editor itself. Bento's own session takes the alternate
+    screen directly, so pax is stepped off it first: a plugin command runs with the editor
+    released, not held, and pax would otherwise diff its next frame onto the scrollback the
+    menu left behind.
+    """
     set_awaiting: Callable[[bool], None] | None = None
     try:
         from code_puppy.tools.command_runner import set_awaiting_user_input
@@ -2144,7 +2151,7 @@ def _host_or_standalone_session() -> Iterator[None]:
             with host_menu_session():
                 yield
         else:
-            with bento_terminal_session():
+            with held_pax_screen(), bento_terminal_session():
                 yield
     finally:
         if set_awaiting is not None:
@@ -2155,6 +2162,12 @@ def _host_or_standalone_session() -> Iterator[None]:
 def run_standalone_tui(puppy_home: Path | None = None) -> ControlCenterResult:
     """Launch the full-screen `狸 Tanukura · Bento` TUI standalone (e.g. `uv run bento tui`)."""
     with bento_terminal_session():
+        return run_control_center_flow(puppy_home=puppy_home)
+
+
+def run_control_center_tui(puppy_home: Path | None = None) -> ControlCenterResult:
+    """Run the interactive `狸 Tanukura · Bento` Control Center TUI synchronously in a host or VT session."""
+    with _host_or_standalone_session():
         return run_control_center_flow(puppy_home=puppy_home)
 
 

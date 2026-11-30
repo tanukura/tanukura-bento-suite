@@ -25,12 +25,12 @@ from __future__ import annotations
 import hmac
 import os
 import secrets
-import tempfile
 from pathlib import Path
 
 from fastapi import Header, HTTPException, status
 
 from tanukura_bento.manifest import get_bento_home
+from tanukura_bento.storage.atomic import atomic_write_text
 
 TOKEN_HEADER = "X-Bento-Token"
 TOKEN_ENV = "BENTO_TOKEN"
@@ -83,17 +83,7 @@ def _read_token(path: Path) -> str:
 def _create_token(path: Path) -> str:
     """Atomically create the token file, owner-read/write only."""
     token = secrets.token_urlsafe(_MIN_TOKEN_BYTES)
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    fd, tmp_name = tempfile.mkstemp(prefix=".auth-", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(token + "\n")
-        os.chmod(tmp_name, 0o600)
-        os.replace(tmp_name, path)
-    except OSError:
-        Path(tmp_name).unlink(missing_ok=True)
-        raise
+    atomic_write_text(path, token + "\n", permissions=0o600)
 
     # Another process may have won the race; trust whatever is on disk now so
     # every caller in every process converges on one token.

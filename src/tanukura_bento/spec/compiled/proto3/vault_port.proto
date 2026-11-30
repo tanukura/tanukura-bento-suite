@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+package vault_port;
+
+message VaultPort {
+  string operation = 1;
+  oneof request_value {
+    VaultVerifyWeightRequest request_vault_verify_weight_request = 2;
+    VaultMapZeroCopyRequest request_vault_map_zero_copy_request = 3;
+    VaultResolveArtifactRequest request_vault_resolve_artifact_request = 4;
+    VaultListModelsRequest request_vault_list_models_request = 5;
+  }
+  oneof response_value {
+    VaultVerifyWeightResponse response_vault_verify_weight_response = 6;
+    VaultMapZeroCopyResponse response_vault_map_zero_copy_response = 7;
+    VaultResolveArtifactResponse response_vault_resolve_artifact_response = 8;
+    VaultListModelsResponse response_vault_list_models_response = 9;
+  }
+  optional string contract_id = 10;
+  optional int64 timeout_ms = 11;
+  optional bool idempotent = 12;
+  optional string receipt_type = 13;
+}
+
+message VaultListModelsRequest {
+  optional string filter_prefix = 1;
+}
+
+message VaultListModelsResponse {
+  repeated string models = 1;
+}
+
+message VaultMapZeroCopyRequest {
+  string artifact_uri = 1;
+  string target_dir = 2;
+  optional string link_mode = 3;
+}
+
+message VaultMapZeroCopyResponse {
+  string mount_path = 1;
+  string link_type = 2;
+  optional int64 bytes_saved = 3;
+}
+
+message VaultResolveArtifactRequest {
+  string model_id = 1;
+  optional string quantization = 2;
+}
+
+message VaultResolveArtifactResponse {
+  string artifact_uri = 1;
+  string sha256 = 2;
+  string format = 3;
+  int64 size_bytes = 4;
+}
+
+message VaultVerifyWeightRequest {
+  string artifact_uri = 1;
+  string expected_sha256 = 2;
+  string target_runtime = 3;
+}
+
+message VaultVerifyWeightResponse {
+  string vault_id = 1;
+  string verified_sha256 = 2;
+  string format = 3;
+  string mount_path = 4;
+  string link_type = 5;
+}

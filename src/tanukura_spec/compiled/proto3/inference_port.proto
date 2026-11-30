@@ -1,0 +1,90 @@
+syntax = "proto3";
+
+package inference_port;
+
+message InferencePort {
+  string operation = 1;
+  oneof request_value {
+    InferenceCompleteRequest request_inference_complete_request = 2;
+    InferenceCompleteStreamRequest request_inference_complete_stream_request = 3;
+    InferenceEmbedRequest request_inference_embed_request = 4;
+    InferenceAutoYieldCompleteRequest request_inference_auto_yield_complete_request = 5;
+    InferenceSparkMetricsRequest request_inference_spark_metrics_request = 6;
+  }
+  oneof response_value {
+    InferenceCompleteResponse response_inference_complete_response = 7;
+    InferenceEmbedResponse response_inference_embed_response = 8;
+    InferenceAutoYieldCompleteResponse response_inference_auto_yield_complete_response = 9;
+    InferenceSparkMetricsResponse response_inference_spark_metrics_response = 10;
+  }
+  optional string contract_id = 11;
+  optional int64 timeout_ms = 12;
+  optional bool idempotent = 13;
+  optional string receipt_type = 14;
+}
+
+message InferenceAutoYieldCompleteRequest {
+  string model_sha256 = 1;
+  repeated string messages = 2;
+  optional string checkpoint_id = 3;
+  optional int64 auto_yield_cutoff_ms = 4;
+  optional int64 max_tokens = 5;
+}
+
+message InferenceAutoYieldCompleteResponse {
+  string output_text = 1;
+  string output_sha256 = 2;
+  bool yielded = 3;
+  optional string checkpoint_id = 4;
+  optional int64 tokens_in = 5;
+  optional int64 tokens_out = 6;
+}
+
+message InferenceCompleteRequest {
+  string model_sha256 = 1;
+  repeated string messages = 2;
+  optional double temperature = 3;
+  optional int64 seed = 4;
+  optional string priority = 5;
+  optional int64 max_tokens = 6;
+}
+
+message InferenceCompleteResponse {
+  string output_text = 1;
+  string output_sha256 = 2;
+  int64 tokens_in = 3;
+  int64 tokens_out = 4;
+  double tok_per_sec = 5;
+  optional int64 yielded_count = 6;
+}
+
+message InferenceCompleteStreamRequest {
+  string model_sha256 = 1;
+  repeated string messages = 2;
+  optional double temperature = 3;
+  optional int64 seed = 4;
+  optional string priority = 5;
+  optional int64 max_tokens = 6;
+  optional bool stream = 7;
+}
+
+message InferenceEmbedRequest {
+  string model_sha256 = 1;
+  repeated string texts = 2;
+}
+
+message InferenceEmbedResponse {
+  repeated string embeddings = 1;
+  int64 dimensions = 2;
+}
+
+message InferenceSparkMetricsRequest {
+  optional bool include_history = 1;
+}
+
+message InferenceSparkMetricsResponse {
+  double tok_per_sec = 1;
+  int64 active_workers = 2;
+  double gpu_memory_used_mb = 3;
+  optional bool cluster_busy = 4;
+}

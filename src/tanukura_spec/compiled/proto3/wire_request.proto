@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package wire_request;
+
+message WireRequest {
+  optional string jsonrpc = 1;
+  string id = 2;
+  string method = 3;
+  optional string params = 4;
+  BentoContextMetadata _bento = 5;
+}
+
+message BentoContextMetadata {
+  optional string wire_version = 1;
+  optional string tenant_id = 2;
+  optional string workspace_id = 3;
+  optional string workflow_run_id = 4;
+  optional string parent_receipt_id = 5;
+  optional string traceparent = 6;
+  optional int64 deadline_epoch_ms = 7;
+  optional string idempotency_key = 8;
+  optional string taint_level = 9;
+  optional string capability_token = 10;
+  optional bool stream = 11;
+}

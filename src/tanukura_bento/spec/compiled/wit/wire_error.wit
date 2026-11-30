@@ -1,0 +1,17 @@
+package tanukura:bento-rpc-error@0.1.0;
+
+interface bento-rpc-error-types {
+  record bento-rpc-error {
+    code: s64,
+    message: string,
+    data: option<wire-error-data>,
+  }
+
+  record wire-error-data {
+    error-code: string,
+    retryable: bool,
+    retry-after-ms: option<s64>,
+    http-status: option<s64>,
+    policy-decision: option<string>,
+  }
+}

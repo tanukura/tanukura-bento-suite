@@ -1,0 +1,78 @@
+syntax = "proto3";
+
+package policy_port;
+
+message PolicyPort {
+  string operation = 1;
+  oneof request_value {
+    PolicyEvaluateRequest request_policy_evaluate_request = 2;
+    PolicyBrokerSecretRequest request_policy_broker_secret_request = 3;
+    PolicyRequestApprovalRequest request_policy_request_approval_request = 4;
+    PolicyCheckQuotaRequest request_policy_check_quota_request = 5;
+  }
+  oneof response_value {
+    PolicyDecision response_policy_decision = 6;
+    PolicyBrokerSecretResponse response_policy_broker_secret_response = 7;
+    PolicyRequestApprovalResponse response_policy_request_approval_response = 8;
+    PolicyCheckQuotaResponse response_policy_check_quota_response = 9;
+  }
+  optional string contract_id = 10;
+  optional int64 timeout_ms = 11;
+  optional bool idempotent = 12;
+  optional string receipt_type = 13;
+}
+
+message PolicyBrokerSecretRequest {
+  string cartridge_id = 1;
+  string scope = 2;
+  optional string purpose = 3;
+}
+
+message PolicyBrokerSecretResponse {
+  bool granted = 1;
+  string secret_ref = 2;
+  int64 expires_epoch_ms = 3;
+}
+
+message PolicyCheckQuotaRequest {
+  string cartridge_id = 1;
+  optional double cost_estimate_usd = 2;
+  optional int64 gpu_vram_mb = 3;
+}
+
+message PolicyCheckQuotaResponse {
+  bool within_quota = 1;
+  double remaining_usd_per_hour = 2;
+  int64 remaining_vram_mb = 3;
+}
+
+message PolicyDecision {
+  string decision = 1;
+  optional string policy_bundle_id = 2;
+  optional string policy_bundle_sha256 = 3;
+  optional string reason_code = 4;
+  optional string reason = 5;
+  optional string rule_id = 6;
+  optional string violated_rule_id = 7;
+  optional string approval_token_id = 8;
+}
+
+message PolicyEvaluateRequest {
+  string cartridge_id = 1;
+  string operation = 2;
+  string target_resource = 3;
+  optional string taint_level = 4;
+  optional double cost_estimate_usd = 5;
+}
+
+message PolicyRequestApprovalRequest {
+  string cartridge_id = 1;
+  string operation = 2;
+  string params_sha256 = 3;
+  optional string reason = 4;
+}
+
+message PolicyRequestApprovalResponse {
+  string approval_request_id = 1;
+  string status = 2;
+}

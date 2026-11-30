@@ -1,0 +1,78 @@
+syntax = "proto3";
+
+package receipt_port;
+
+message ReceiptPort {
+  string operation = 1;
+  oneof request_value {
+    ReceiptAppendRequest request_receipt_append_request = 2;
+    ReceiptVerifyChainRequest request_receipt_verify_chain_request = 3;
+    ReceiptExportEvidenceRequest request_receipt_export_evidence_request = 4;
+    ReceiptAnchorBatchRequest request_receipt_anchor_batch_request = 5;
+  }
+  oneof response_value {
+    ReceiptAppendResponse response_receipt_append_response = 6;
+    ReceiptVerifyChainResponse response_receipt_verify_chain_response = 7;
+    ReceiptExportEvidenceResponse response_receipt_export_evidence_response = 8;
+    ReceiptAnchorBatchResponse response_receipt_anchor_batch_response = 9;
+  }
+  optional string contract_id = 10;
+  optional int64 timeout_ms = 11;
+  optional bool idempotent = 12;
+  optional string receipt_type = 13;
+}
+
+message ReceiptAnchorBatchRequest {
+  string batch_id = 1;
+  string merkle_root = 2;
+  int64 last_seq = 3;
+}
+
+message ReceiptAnchorBatchResponse {
+  bool anchored = 1;
+  string anchor_id = 2;
+  string witness_uri = 3;
+}
+
+message ReceiptAppendRequest {
+  string actor = 1;
+  string inputs = 2;
+  optional string artifacts = 3;
+  optional string governance = 4;
+  optional string telemetry = 5;
+  string worker_claim_jws = 6;
+}
+
+message ReceiptAppendResponse {
+  string receipt_id = 1;
+  int64 seq = 2;
+  string prev_receipt_sha256 = 3;
+  string batch_merkle_root = 4;
+  repeated string merkle_inclusion_proof = 5;
+  string host_jws = 6;
+}
+
+message ReceiptExportEvidenceRequest {
+  string workflow_run_id = 1;
+  optional string format = 2;
+}
+
+message ReceiptExportEvidenceResponse {
+  int64 receipt_count = 1;
+  string bundle_sha256 = 2;
+  repeated string statements = 3;
+}
+
+message ReceiptVerifyChainRequest {
+  string ledger_path = 1;
+  optional string trust_root_path = 2;
+  optional int64 from_seq = 3;
+}
+
+message ReceiptVerifyChainResponse {
+  bool valid = 1;
+  int64 verified_count = 2;
+  int64 first_seq = 3;
+  int64 last_seq = 4;
+  repeated string errors = 5;
+}

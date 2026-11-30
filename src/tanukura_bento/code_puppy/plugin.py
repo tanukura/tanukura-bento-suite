@@ -18,9 +18,12 @@ import asyncio
 import concurrent.futures
 import contextlib
 import functools
+import hashlib
 import inspect
+import json
 import shlex
 import shutil
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -28,6 +31,7 @@ from typing import Any
 from tanukura_bento.code_puppy.catalog import (
     CARTRIDGES,
     apply_loadout_preset,
+    detect_code_puppy_target_version,
     ensure_monorepo_paths,
     get_bento_suite_root,
     get_monorepo_root,
@@ -44,7 +48,9 @@ from tanukura_bento.runtime import (
     discover_runtime_python,
     invoke_tool_via_isolated_worker,
     read_venv_python_abi,
+    venv_site_packages_dirs,
 )
+from tanukura_bento.storage.atomic import atomic_write_text
 
 _REGISTERED = False
 
@@ -422,38 +428,113 @@ def register_code_puppy_plugin() -> bool:
     return True
 
 
-def install_into_code_puppy(
-    puppy_home: str | Path | None = None,
+def _approve_project_file_v1(puppy_home: Path, file_path: Path) -> bool:
+    """Record SHA-256 file approval in Code Puppy 1.0 `config.db` (`approved_files` table)."""
+    resolved = file_path.resolve()
+    digest = hashlib.sha256(resolved.read_bytes()).hexdigest()
+    db_path = puppy_home / "config.db"
+    try:
+        from pydantic_ai_pax.config.settings_store import SettingsStore
+
+        store = SettingsStore(db_path)
+        store.approve_files({resolved: digest})
+        return True
+    except Exception:
+        pass
+
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path, timeout=5)
+    try:
+        with conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL)")
+            conn.execute("CREATE TABLE IF NOT EXISTS plugins (id TEXT PRIMARY KEY, declaration TEXT NOT NULL)")
+            conn.execute("CREATE TABLE IF NOT EXISTS model_settings (model TEXT PRIMARY KEY, settings_json TEXT NOT NULL)")
+            conn.execute("CREATE TABLE IF NOT EXISTS models (name TEXT PRIMARY KEY)")
+            conn.execute("CREATE TABLE IF NOT EXISTS kept_worktrees (path TEXT PRIMARY KEY, checkout TEXT NOT NULL)")
+            conn.execute("CREATE TABLE IF NOT EXISTS plugin_requirements (id TEXT PRIMARY KEY, requirements_json TEXT NOT NULL)")
+            conn.execute("CREATE TABLE IF NOT EXISTS approved_files (path TEXT PRIMARY KEY, sha256 TEXT NOT NULL)")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS approved_project_settings "
+                "(root TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL, PRIMARY KEY (root, key))"
+            )
+            conn.execute("CREATE TABLE IF NOT EXISTS model_chains (name TEXT PRIMARY KEY, models_json TEXT NOT NULL)")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS accounts "
+                "(provider TEXT NOT NULL, profile TEXT NOT NULL, label TEXT, plugin_login TEXT, position INTEGER NOT NULL, "
+                "PRIMARY KEY (provider, profile))"
+            )
+            conn.execute("CREATE TABLE IF NOT EXISTS workspace_trust (path TEXT PRIMARY KEY, trusted INTEGER NOT NULL)")
+            conn.execute("PRAGMA user_version = 1")
+            conn.execute(
+                "INSERT INTO approved_files VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET sha256 = excluded.sha256",
+                (str(resolved), digest),
+            )
+        return True
+    except Exception:
+        return False
+    finally:
+        conn.close()
+
+
+def _remove_tanukura_from_mcp_store(puppy_home: Path) -> bool:
+    """Remove duplicate `tanukura-bento` entry from Code Puppy 1.0 `mcp.json` (`MCPStore`)."""
+    mcp_path = puppy_home / "mcp.json"
+    if not mcp_path.is_file():
+        return False
+    try:
+        from pydantic_ai_pax.mcp.store import MCPStore
+
+        return bool(MCPStore(puppy_home).delete("tanukura-bento"))
+    except Exception:
+        pass
+    try:
+        raw = json.loads(mcp_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return False
+        removed = False
+        for key in ("servers", "mcpServers"):
+            bucket = raw.get(key)
+            if isinstance(bucket, dict) and "tanukura-bento" in bucket:
+                del bucket["tanukura-bento"]
+                removed = True
+        if removed:
+            atomic_write_text(mcp_path, json.dumps(raw, indent=2) + "\n")
+        return removed
+    except Exception:
+        return False
+
+
+def _cleanup_stale_uc_wrappers(puppy_home: Path) -> list[str]:
+    """Remove stale 0.0.x Universal Constructor `bento/*.py` wrappers when installing for 1.0."""
+    removed: list[str] = []
+    for sub_dir in (
+        puppy_home / "plugins" / "universal_constructor" / "bento",
+        puppy_home / "tools" / "bento",
+    ):
+        if not sub_dir.is_dir():
+            continue
+        for spec in CARTRIDGES:
+            for uc_name in spec.uc_files:
+                candidate = sub_dir / uc_name
+                if candidate.is_file():
+                    with contextlib.suppress(OSError):
+                        candidate.unlink()
+                        removed.append(str(candidate))
+        with contextlib.suppress(OSError):
+            if not any(sub_dir.iterdir()):
+                sub_dir.rmdir()
+    return removed
+
+
+def _bootstrap_preamble(
     *,
-    project_root: str | Path | None = None,
-    tools_root: str | Path | None = None,
-    sync_uc: bool = True,
-    clean_legacy_bridges: bool = True,
-) -> dict[str, Any]:
-    """Install the canonical ABI-hardened `tanukura-bento-suite` Code Puppy plugin, TUI & UC cartridges.
-
-    Supports both Code Puppy 0.0.x (`code-puppy`) and Code Puppy 1.0+ (`pup` / `pydantic-ai-pax`),
-    including XDG config roots (`$XDG_CONFIG_HOME/code_puppy`) and optional 1.0 project-scoped
-    plugins (`<project_root>/.code_puppy/plugins/tanukura` with SHA-256 source trust).
-    """
-    home = get_puppy_home(Path(puppy_home) if puppy_home is not None else None)
-    proj_dir = Path(project_root).resolve() if project_root is not None else None
-    plugins_dir = (proj_dir / ".code_puppy" / "plugins") if proj_dir is not None else (home / "plugins")
-    tanukura_plugin_dir = plugins_dir / "tanukura"
-    tanukura_plugin_dir.mkdir(parents=True, exist_ok=True)
-
-    bento_root = get_bento_suite_root()
-    bento_src = str((bento_root / "src").resolve())
-    tui_src = str((bento_root.parent / "tanukura-tui" / "src").resolve())
-    resolved_tools_root = Path(tools_root).resolve() if tools_root is not None else get_monorepo_root()
-    tools_venv_dir = resolved_tools_root / ".venv"
-    tools_abi = read_venv_python_abi(tools_venv_dir)
-    tools_venv_site = str((tools_venv_dir / "Lib" / "site-packages").resolve())
-
-    init_code = '"""Canonical 狸 Tanukura · Bento Suite Code Puppy Plugin."""\n'
-    reg_code = f'''"""Auto-generated ABI-safe Code Puppy drop-in plugin from `tanukura-bento-suite`."""
-
-from __future__ import annotations
+    bento_src: str,
+    tui_src: str,
+    tools_root: Path,
+    tools_sites: list[str],
+    tools_abi: tuple[int, int] | None,
+) -> str:
+    return f"""from __future__ import annotations
 
 import json
 import os
@@ -462,13 +543,20 @@ from pathlib import Path
 
 _BENTO_SUITE_SRC = {bento_src!r}
 _TANUKURA_TUI_SRC = {tui_src!r}
-_TANUKURA_TOOLS_ROOT = {str(resolved_tools_root)!r}
-_TANUKURA_TOOLS_SITE = {tools_venv_site!r}
+_TANUKURA_TOOLS_ROOT = {str(tools_root)!r}
+_TANUKURA_TOOLS_SITES = {tools_sites!r}
 _TANUKURA_TOOLS_ABI = {tools_abi!r}
 
+
 def _resolve_meta() -> dict[str, str]:
-    appdata = os.environ.get("APPDATA") or str(Path.home() / ".config")
-    meta_file = Path(appdata) / "tanukura" / "bento" / "installation.json"
+    override = os.environ.get("TANUKURA_BENTO_HOME", "").strip()
+    if override:
+        base = Path(override)
+    elif os.name == "nt":
+        base = Path(os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")) / "tanukura" / "bento"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")) / "tanukura" / "bento"
+    meta_file = base / "installation.json"
     if meta_file.exists():
         try:
             raw = json.loads(meta_file.read_text(encoding="utf-8"))
@@ -477,6 +565,7 @@ def _resolve_meta() -> dict[str, str]:
         except Exception:
             pass
     return {{}}
+
 
 def _resolve_bento_src() -> str:
     if Path(_BENTO_SUITE_SRC).exists():
@@ -488,6 +577,7 @@ def _resolve_bento_src() -> str:
             return cand
     return _BENTO_SUITE_SRC
 
+
 def _resolve_tui_src() -> str:
     if Path(_TANUKURA_TUI_SRC).exists():
         return _TANUKURA_TUI_SRC
@@ -498,6 +588,18 @@ def _resolve_tui_src() -> str:
             return cand
     return _TANUKURA_TUI_SRC
 
+
+def _resolve_tools_root() -> str:
+    if Path(_TANUKURA_TOOLS_ROOT).exists():
+        return _TANUKURA_TOOLS_ROOT
+    meta = _resolve_meta()
+    if meta.get("tools_root"):
+        cand = str(Path(meta["tools_root"]))
+        if Path(cand).exists():
+            return cand
+    return _TANUKURA_TOOLS_ROOT
+
+
 _active_tui_src = _resolve_tui_src()
 if _active_tui_src not in sys.path and Path(_active_tui_src).exists():
     sys.path.insert(0, _active_tui_src)
@@ -506,36 +608,129 @@ _active_bento_src = _resolve_bento_src()
 if _active_bento_src not in sys.path and Path(_active_bento_src).exists():
     sys.path.insert(0, _active_bento_src)
 
+_active_tools_root = _resolve_tools_root()
+os.environ.setdefault("TANUKURA_TOOLS_ROOT", _active_tools_root)
+
 # ABI Guard: Only add foreign `.venv` site-packages in-process when Python `(major, minor)` matches!
 # When host Python upgrades to another version, `tanukura_bento.runtime` isolates C-extensions in a worker.
-if (
-    _TANUKURA_TOOLS_ABI is not None
-    and sys.version_info[:2] == tuple(_TANUKURA_TOOLS_ABI)
-    and _TANUKURA_TOOLS_SITE not in sys.path
-    and Path(_TANUKURA_TOOLS_SITE).exists()
-):
-    sys.path.append(_TANUKURA_TOOLS_SITE)
+if _TANUKURA_TOOLS_ABI is not None and sys.version_info[:2] == tuple(_TANUKURA_TOOLS_ABI):
+    _maj, _min = _TANUKURA_TOOLS_ABI
+    _venv_dir = Path(_active_tools_root) / ".venv"
+    _candidates = [
+        *_TANUKURA_TOOLS_SITES,
+        str((_venv_dir / "Lib" / "site-packages").resolve()),
+        str((_venv_dir / "lib" / f"python{{_maj}}.{{_min}}" / "site-packages").resolve()),
+    ]
+    for _site in _candidates:
+        if _site not in sys.path and Path(_site).exists():
+            sys.path.append(_site)
+"""
 
-os.environ.setdefault("TANUKURA_TOOLS_ROOT", _TANUKURA_TOOLS_ROOT)
 
-from tanukura_bento.code_puppy.plugin import register_code_puppy_plugin  # noqa: E402
+def install_into_code_puppy(
+    puppy_home: str | Path | None = None,
+    *,
+    project_root: str | Path | None = None,
+    tools_root: str | Path | None = None,
+    sync_uc: bool = True,
+    clean_legacy_bridges: bool = True,
+    target_version: str = "auto",
+) -> dict[str, Any]:
+    """Install the canonical ABI-hardened `tanukura-bento-suite` Code Puppy plugin (`1.0` Pax or `0.0.x` legacy).
 
-register_code_puppy_plugin()
-'''
-    (tanukura_plugin_dir / "__init__.py").write_text(init_code, encoding="utf-8")
-    (tanukura_plugin_dir / "register_callbacks.py").write_text(reg_code, encoding="utf-8")
+    Supports both Code Puppy 1.0+ (`pup` / `pydantic-ai-pax` native `Plugin`) and Code Puppy 0.0.x
+    (`register_callbacks.py` + Universal Constructor wrappers), including `$XDG_CONFIG_HOME/code_puppy`
+    and project-scoped plugins (`<project_root>/.code_puppy/plugins/tanukura` with SHA-256 approval).
+    """
+    proj_dir: Path | None = None
+    if project_root is not None:
+        raw_proj = Path(project_root)
+        if not raw_proj.exists():
+            raise FileNotFoundError(f"Project root does not exist: {raw_proj}")
+        if not raw_proj.is_dir():
+            raise NotADirectoryError(f"Project root is not a directory: {raw_proj}")
+        proj_dir = raw_proj.resolve()
 
+    home = get_puppy_home(Path(puppy_home) if puppy_home is not None else None)
+    mode = detect_code_puppy_target_version(home, target_version=target_version)
+
+    plugins_dir = (proj_dir / ".code_puppy" / "plugins") if proj_dir is not None else (home / "plugins")
+    tanukura_plugin_dir = plugins_dir / "tanukura"
+    tanukura_plugin_dir.mkdir(parents=True, exist_ok=True)
+
+    bento_root = get_bento_suite_root()
+    bento_src = str((bento_root / "src").resolve())
+    tui_src = str((bento_root.parent / "tanukura-tui" / "src").resolve())
+    resolved_tools_root = Path(tools_root).resolve() if tools_root is not None else get_monorepo_root()
+    tools_venv_dir = resolved_tools_root / ".venv"
+    tools_abi = read_venv_python_abi(tools_venv_dir)
+    tools_sites = [str(p.resolve()) for p in venv_site_packages_dirs(tools_venv_dir, tools_abi)]
+
+    preamble = _bootstrap_preamble(
+        bento_src=bento_src,
+        tui_src=tui_src,
+        tools_root=resolved_tools_root,
+        tools_sites=tools_sites,
+        tools_abi=tools_abi,
+    )
+
+    removed_uc_files: list[str] = []
+    removed_mcp_duplicate = False
+    uc_result: dict[str, Any] = {}
     project_trusted: bool | None = None
-    if proj_dir is not None:
-        # Code Puppy 1.0 source-only project plugins forbid `.pyc` caches and require SHA-256 trust
-        pycache_dir = tanukura_plugin_dir / "__pycache__"
-        if pycache_dir.exists():
-            shutil.rmtree(pycache_dir)
-        project_trusted = False
-        with contextlib.suppress(Exception):
-            from code_puppy.plugins import trust as cp_trust
+    init_path = tanukura_plugin_dir / "__init__.py"
+    reg_path = tanukura_plugin_dir / "register_callbacks.py"
 
-            project_trusted = bool(cp_trust.trust_plugin(proj_dir, "tanukura", tanukura_plugin_dir))
+    if mode == "1.0":
+        init_code = (
+            '"""Canonical 狸 Tanukura · Bento Suite native Code Puppy 1.0 (pydantic-ai-pax) plugin."""\n\n'
+            + preamble
+            + "\n"
+            + "from tanukura_bento.code_puppy.pax_plugin import TanukuraBentoPlugin  # noqa: E402\n\n\n"
+            + "class TanukuraPlugin(TanukuraBentoPlugin):\n"
+            + '    """狸 Tanukura · Bento Suite native Code Puppy 1.0 (pydantic-ai-pax) plugin."""\n\n\n'
+            + '__all__ = ["TanukuraBentoPlugin", "TanukuraPlugin"]\n'
+        )
+        atomic_write_text(init_path, init_code)
+        # Code Puppy 1.0 `is_legacy_plugin` hides any folder containing `register_callbacks.py`!
+        if reg_path.exists():
+            reg_path.unlink()
+
+        if proj_dir is not None:
+            for pycache in list(tanukura_plugin_dir.rglob("__pycache__")):
+                if pycache.is_dir():
+                    shutil.rmtree(pycache)
+            for pyc in list(tanukura_plugin_dir.rglob("*.pyc")):
+                pyc.unlink(missing_ok=True)
+            project_trusted = _approve_project_file_v1(home, init_path)
+        else:
+            removed_uc_files = _cleanup_stale_uc_wrappers(home)
+            removed_mcp_duplicate = _remove_tanukura_from_mcp_store(home)
+        uc_result = {"skipped": "code-puppy-1.0", "installed_count": 0}
+    else:
+        init_code = '"""Canonical 狸 Tanukura · Bento Suite Code Puppy Plugin."""\n'
+        reg_code = (
+            '"""Auto-generated ABI-safe Code Puppy drop-in plugin from `tanukura-bento-suite`."""\n\n'
+            + preamble
+            + "\n"
+            + "from tanukura_bento.code_puppy.plugin import register_code_puppy_plugin  # noqa: E402\n\n"
+            + "register_code_puppy_plugin()\n"
+        )
+        atomic_write_text(init_path, init_code)
+        atomic_write_text(reg_path, reg_code)
+
+        if proj_dir is not None:
+            pycache_dir = tanukura_plugin_dir / "__pycache__"
+            if pycache_dir.exists():
+                shutil.rmtree(pycache_dir)
+            project_trusted = False
+            with contextlib.suppress(Exception):
+                from code_puppy.plugins import trust as cp_trust
+
+                project_trusted = bool(cp_trust.trust_plugin(proj_dir, "tanukura", tanukura_plugin_dir))
+
+        if sync_uc and proj_dir is None:
+            uc_result = sync_all_cartridges_to_uc(home, tools_root=resolved_tools_root)
 
     removed_legacy: list[str] = []
     if clean_legacy_bridges and proj_dir is None:
@@ -557,13 +752,10 @@ register_code_puppy_plugin()
     cfg = load_config(home)
     cfg_path = save_config(cfg, home)
 
-    uc_result: dict[str, Any] = {}
-    if sync_uc and proj_dir is None:
-        uc_result = sync_all_cartridges_to_uc(home, tools_root=resolved_tools_root)
-
     return {
         "installed": True,
         "owner": "tanukura-bento-suite",
+        "target_version": mode,
         "scope": "project" if proj_dir is not None else "user",
         "project_trusted": project_trusted,
         "bento_suite_src": bento_src,
@@ -572,5 +764,7 @@ register_code_puppy_plugin()
         "plugin_dir": str(tanukura_plugin_dir),
         "config_path": str(cfg_path),
         "removed_legacy_bridges": removed_legacy,
+        "removed_uc_files": removed_uc_files,
+        "removed_mcp_duplicate": removed_mcp_duplicate,
         "uc_sync": uc_result,
     }

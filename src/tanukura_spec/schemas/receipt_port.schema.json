@@ -1,0 +1,351 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "ReceiptAnchorBatchRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "batch_id": {
+          "minLength": 1,
+          "title": "Batch Id",
+          "type": "string"
+        },
+        "merkle_root": {
+          "minLength": 1,
+          "title": "Merkle Root",
+          "type": "string"
+        },
+        "last_seq": {
+          "minimum": 0,
+          "title": "Last Seq",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "batch_id",
+        "merkle_root",
+        "last_seq"
+      ],
+      "title": "ReceiptAnchorBatchRequest",
+      "type": "object"
+    },
+    "ReceiptAnchorBatchResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "anchored": {
+          "title": "Anchored",
+          "type": "boolean"
+        },
+        "anchor_id": {
+          "minLength": 1,
+          "title": "Anchor Id",
+          "type": "string"
+        },
+        "witness_uri": {
+          "minLength": 1,
+          "title": "Witness Uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "anchored",
+        "anchor_id",
+        "witness_uri"
+      ],
+      "title": "ReceiptAnchorBatchResponse",
+      "type": "object"
+    },
+    "ReceiptAppendRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "additionalProperties": true,
+          "title": "Actor",
+          "type": "object"
+        },
+        "inputs": {
+          "additionalProperties": true,
+          "title": "Inputs",
+          "type": "object"
+        },
+        "artifacts": {
+          "additionalProperties": true,
+          "title": "Artifacts",
+          "type": "object"
+        },
+        "governance": {
+          "additionalProperties": true,
+          "title": "Governance",
+          "type": "object"
+        },
+        "telemetry": {
+          "additionalProperties": true,
+          "title": "Telemetry",
+          "type": "object"
+        },
+        "worker_claim_jws": {
+          "minLength": 1,
+          "title": "Worker Claim Jws",
+          "type": "string"
+        }
+      },
+      "required": [
+        "actor",
+        "inputs",
+        "worker_claim_jws"
+      ],
+      "title": "ReceiptAppendRequest",
+      "type": "object"
+    },
+    "ReceiptAppendResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "receipt_id": {
+          "minLength": 1,
+          "title": "Receipt Id",
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "prev_receipt_sha256": {
+          "title": "Prev Receipt Sha256",
+          "type": "string"
+        },
+        "batch_merkle_root": {
+          "minLength": 1,
+          "title": "Batch Merkle Root",
+          "type": "string"
+        },
+        "merkle_inclusion_proof": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Merkle Inclusion Proof",
+          "type": "array"
+        },
+        "host_jws": {
+          "minLength": 1,
+          "title": "Host Jws",
+          "type": "string"
+        }
+      },
+      "required": [
+        "receipt_id",
+        "seq",
+        "prev_receipt_sha256",
+        "batch_merkle_root",
+        "host_jws"
+      ],
+      "title": "ReceiptAppendResponse",
+      "type": "object"
+    },
+    "ReceiptExportEvidenceRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "workflow_run_id": {
+          "minLength": 1,
+          "title": "Workflow Run Id",
+          "type": "string"
+        },
+        "format": {
+          "default": "intoto",
+          "enum": [
+            "intoto",
+            "jsonl"
+          ],
+          "title": "Format",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workflow_run_id"
+      ],
+      "title": "ReceiptExportEvidenceRequest",
+      "type": "object"
+    },
+    "ReceiptExportEvidenceResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "receipt_count": {
+          "minimum": 0,
+          "title": "Receipt Count",
+          "type": "integer"
+        },
+        "bundle_sha256": {
+          "title": "Bundle Sha256",
+          "type": "string"
+        },
+        "statements": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Statements",
+          "type": "array"
+        }
+      },
+      "required": [
+        "receipt_count",
+        "bundle_sha256"
+      ],
+      "title": "ReceiptExportEvidenceResponse",
+      "type": "object"
+    },
+    "ReceiptVerifyChainRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "ledger_path": {
+          "minLength": 1,
+          "title": "Ledger Path",
+          "type": "string"
+        },
+        "trust_root_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trust Root Path"
+        },
+        "from_seq": {
+          "default": 0,
+          "minimum": 0,
+          "title": "From Seq",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ledger_path"
+      ],
+      "title": "ReceiptVerifyChainRequest",
+      "type": "object"
+    },
+    "ReceiptVerifyChainResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "valid": {
+          "title": "Valid",
+          "type": "boolean"
+        },
+        "verified_count": {
+          "minimum": 0,
+          "title": "Verified Count",
+          "type": "integer"
+        },
+        "first_seq": {
+          "minimum": 0,
+          "title": "First Seq",
+          "type": "integer"
+        },
+        "last_seq": {
+          "minimum": 0,
+          "title": "Last Seq",
+          "type": "integer"
+        },
+        "errors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Errors",
+          "type": "array"
+        }
+      },
+      "required": [
+        "valid",
+        "verified_count",
+        "first_seq",
+        "last_seq"
+      ],
+      "title": "ReceiptVerifyChainResponse",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Canonical contract model for `tanukura.receipt.v1`.",
+  "properties": {
+    "operation": {
+      "enum": [
+        "append_receipt",
+        "verify_chain",
+        "export_evidence",
+        "anchor_batch"
+      ],
+      "title": "Operation",
+      "type": "string"
+    },
+    "request": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReceiptAppendRequest"
+        },
+        {
+          "$ref": "#/$defs/ReceiptVerifyChainRequest"
+        },
+        {
+          "$ref": "#/$defs/ReceiptExportEvidenceRequest"
+        },
+        {
+          "$ref": "#/$defs/ReceiptAnchorBatchRequest"
+        }
+      ],
+      "title": "Request"
+    },
+    "response": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReceiptAppendResponse"
+        },
+        {
+          "$ref": "#/$defs/ReceiptVerifyChainResponse"
+        },
+        {
+          "$ref": "#/$defs/ReceiptExportEvidenceResponse"
+        },
+        {
+          "$ref": "#/$defs/ReceiptAnchorBatchResponse"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Response"
+    },
+    "contract_id": {
+      "const": "tanukura.receipt.v1",
+      "default": "tanukura.receipt.v1",
+      "title": "Contract Id",
+      "type": "string"
+    },
+    "timeout_ms": {
+      "default": 25,
+      "minimum": 1,
+      "title": "Timeout Ms",
+      "type": "integer"
+    },
+    "idempotent": {
+      "default": true,
+      "title": "Idempotent",
+      "type": "boolean"
+    },
+    "receipt_type": {
+      "const": "ExecutionReceipt",
+      "default": "ExecutionReceipt",
+      "title": "Receipt Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "operation",
+    "request"
+  ],
+  "title": "ReceiptPort",
+  "type": "object"
+}

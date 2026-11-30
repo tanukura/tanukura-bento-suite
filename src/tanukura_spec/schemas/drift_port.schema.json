@@ -1,0 +1,316 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "DriftScanScienceFeedRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "feed_url": {
+          "minLength": 1,
+          "title": "Feed Url",
+          "type": "string"
+        },
+        "max_items": {
+          "default": 20,
+          "minimum": 1,
+          "title": "Max Items",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "feed_url"
+      ],
+      "title": "DriftScanScienceFeedRequest",
+      "type": "object"
+    },
+    "DriftScanScienceFeedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "new_papers": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "New Papers",
+          "type": "array"
+        },
+        "scanned_count": {
+          "minimum": 0,
+          "title": "Scanned Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "scanned_count"
+      ],
+      "title": "DriftScanScienceFeedResponse",
+      "type": "object"
+    },
+    "DriftScanUpstreamRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "stream_id": {
+          "minLength": 1,
+          "title": "Stream Id",
+          "type": "string"
+        },
+        "upstream_repo": {
+          "minLength": 1,
+          "title": "Upstream Repo",
+          "type": "string"
+        },
+        "base_sha": {
+          "minLength": 1,
+          "title": "Base Sha",
+          "type": "string"
+        },
+        "head_sha": {
+          "minLength": 1,
+          "title": "Head Sha",
+          "type": "string"
+        },
+        "watched_paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Watched Paths",
+          "type": "array"
+        }
+      },
+      "required": [
+        "stream_id",
+        "upstream_repo",
+        "base_sha",
+        "head_sha"
+      ],
+      "title": "DriftScanUpstreamRequest",
+      "type": "object"
+    },
+    "DriftScanUpstreamResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "drift_severity": {
+          "enum": [
+            "NONE",
+            "MINOR",
+            "BREAKING",
+            "CVE"
+          ],
+          "title": "Drift Severity",
+          "type": "string"
+        },
+        "breaking_symbols": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Breaking Symbols",
+          "type": "array"
+        },
+        "worktree_branch": {
+          "default": "",
+          "title": "Worktree Branch",
+          "type": "string"
+        },
+        "eval_gate_required": {
+          "default": false,
+          "title": "Eval Gate Required",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "drift_severity"
+      ],
+      "title": "DriftScanUpstreamResponse",
+      "type": "object"
+    },
+    "DriftStageParitySyncRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "stream_id": {
+          "minLength": 1,
+          "title": "Stream Id",
+          "type": "string"
+        },
+        "head_sha": {
+          "minLength": 1,
+          "title": "Head Sha",
+          "type": "string"
+        },
+        "target_branch": {
+          "minLength": 1,
+          "title": "Target Branch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream_id",
+        "head_sha",
+        "target_branch"
+      ],
+      "title": "DriftStageParitySyncRequest",
+      "type": "object"
+    },
+    "DriftStageParitySyncResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "worktree_branch": {
+          "minLength": 1,
+          "title": "Worktree Branch",
+          "type": "string"
+        },
+        "tests_passed": {
+          "title": "Tests Passed",
+          "type": "boolean"
+        },
+        "parity_sha256": {
+          "title": "Parity Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "worktree_branch",
+        "tests_passed",
+        "parity_sha256"
+      ],
+      "title": "DriftStageParitySyncResponse",
+      "type": "object"
+    },
+    "DriftTriageSurfaceRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "stream_id": {
+          "minLength": 1,
+          "title": "Stream Id",
+          "type": "string"
+        },
+        "changed_symbols": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Changed Symbols",
+          "type": "array"
+        }
+      },
+      "required": [
+        "stream_id",
+        "changed_symbols"
+      ],
+      "title": "DriftTriageSurfaceRequest",
+      "type": "object"
+    },
+    "DriftTriageSurfaceResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "drift_severity": {
+          "enum": [
+            "NONE",
+            "MINOR",
+            "BREAKING",
+            "CVE"
+          ],
+          "title": "Drift Severity",
+          "type": "string"
+        },
+        "affected_cartridges": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Affected Cartridges",
+          "type": "array"
+        },
+        "recommended_action": {
+          "minLength": 1,
+          "title": "Recommended Action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "drift_severity",
+        "recommended_action"
+      ],
+      "title": "DriftTriageSurfaceResponse",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Canonical contract model for `tanukura.drift.v1`.",
+  "properties": {
+    "operation": {
+      "enum": [
+        "scan_upstream",
+        "triage_surface",
+        "stage_parity_sync",
+        "scan_science_feed"
+      ],
+      "title": "Operation",
+      "type": "string"
+    },
+    "request": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DriftScanUpstreamRequest"
+        },
+        {
+          "$ref": "#/$defs/DriftTriageSurfaceRequest"
+        },
+        {
+          "$ref": "#/$defs/DriftStageParitySyncRequest"
+        },
+        {
+          "$ref": "#/$defs/DriftScanScienceFeedRequest"
+        }
+      ],
+      "title": "Request"
+    },
+    "response": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DriftScanUpstreamResponse"
+        },
+        {
+          "$ref": "#/$defs/DriftTriageSurfaceResponse"
+        },
+        {
+          "$ref": "#/$defs/DriftStageParitySyncResponse"
+        },
+        {
+          "$ref": "#/$defs/DriftScanScienceFeedResponse"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Response"
+    },
+    "contract_id": {
+      "const": "tanukura.drift.v1",
+      "default": "tanukura.drift.v1",
+      "title": "Contract Id",
+      "type": "string"
+    },
+    "timeout_ms": {
+      "default": 60000,
+      "minimum": 1,
+      "title": "Timeout Ms",
+      "type": "integer"
+    },
+    "idempotent": {
+      "default": true,
+      "title": "Idempotent",
+      "type": "boolean"
+    },
+    "receipt_type": {
+      "const": "stream.drift_detected.v1",
+      "default": "stream.drift_detected.v1",
+      "title": "Receipt Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "operation",
+    "request"
+  ],
+  "title": "DriftPort",
+  "type": "object"
+}

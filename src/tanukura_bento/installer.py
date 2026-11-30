@@ -16,12 +16,15 @@ inside the dedicated Tanukura Runtime Python process so host Python upgrades nev
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
 import re
 import shutil
+import sqlite3
 import stat
+import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,17 +33,20 @@ from typing import Any
 from tanukura_bento.code_puppy.catalog import (
     CARTRIDGES,
     canonical_loadout_path,
+    detect_code_puppy_target_version,
     get_bento_suite_root,
     get_monorepo_root,
     load_config,
     save_config,
 )
-from tanukura_bento.code_puppy.plugin import install_into_code_puppy
+from tanukura_bento.code_puppy.plugin import _remove_tanukura_from_mcp_store, install_into_code_puppy
 from tanukura_bento.manifest import BENTO_VERSION, get_bento_home
+from tanukura_bento.pup_alias import install_pup_alias
 from tanukura_bento.runtime import (
     discover_runtime_python,
     installation_metadata_path,
 )
+from tanukura_bento.storage.atomic import atomic_write_text
 
 MCP_SERVER_KEY = "tanukura-bento"
 CODEX_MCP_TABLE = "mcp_servers.tanukura_bento"
@@ -180,10 +186,8 @@ def _atomic_write_text(path: Path, content: str, *, create_backup_once: bool = T
         existing = path.read_text(encoding="utf-8", errors="replace")
         bak = path.with_name(f"{path.name}.tanukura.bak")
         if existing.strip() and not bak.exists():
-            bak.write_text(existing, encoding="utf-8")
-    tmp = path.with_name(f".{path.name}.tanukura.tmp")
-    tmp.write_text(content, encoding="utf-8")
-    tmp.replace(path)
+            atomic_write_text(bak, existing)
+    atomic_write_text(path, content)
 
 
 # ---------------------------------------------------------------------------
@@ -353,10 +357,107 @@ def write_bento_runtime_shims(
         "mcp_cmd_shim": str(mcp_cmd),
         "tui_cmd_shim": str(tui_cmd),
         "dash_cmd_shim": str(dash_cmd),
+        "pup_shim": install_pup_shim(bento_home=home, bento_root=b_root),
+        "pup_alias": install_pup_alias(),
     }
     meta_path = installation_metadata_path(home)
     _atomic_write_text(meta_path, json.dumps(meta, indent=2) + "\n", create_backup_once=False)
     return meta
+
+
+def _uv_tool_dir() -> Path | None:
+    """Where `uv tool` keeps its venvs, asked from uv itself so it honours `UV_TOOL_DIR`."""
+    override = os.environ.get("UV_TOOL_DIR")
+    if override:
+        return Path(override)
+    try:
+        done = subprocess.run(
+            ["uv", "tool", "dir"], capture_output=True, text=True, timeout=15, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = done.stdout.strip()
+    return Path(text) if done.returncode == 0 and text else None
+
+
+def _find_code_puppy_python() -> Path | None:
+    """The interpreter behind the `pup` shim, if Code Puppy is installed.
+
+    uv puts the `pup` shim in `~/.local/bin` and the venv under `uv tool dir`, so the
+    interpreter is either a sibling of the shim or `code-puppy`'s own venv python.
+    """
+    pup = shutil.which("pup")
+    if not pup:
+        return None
+    sibling = Path(pup).resolve().parent / ("python.exe" if os.name == "nt" else "python")
+    if sibling.exists():
+        return sibling
+    tool_dir = _uv_tool_dir()
+    if tool_dir is None:
+        return None
+    venv = tool_dir / "code-puppy"
+    for candidate in (venv / "Scripts" / "python.exe", venv / "bin" / "python"):
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def _shim_dir(bento_home: Path) -> Path:
+    """Next to `pup` when we may write there (so it lands on PATH), else the Bento bin."""
+    pup = shutil.which("pup")
+    if pup:
+        candidate = Path(pup).resolve().parent
+        if os.access(candidate, os.W_OK):
+            return candidate
+    return bento_home / "bin"
+
+
+def install_pup_shim(
+    *,
+    bento_home: Path | None = None,
+    bento_root: Path | None = None,
+    bin_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Write `tanukura-pup{,.cmd}`: Code Puppy with the Tanukura splash takeover.
+
+    The shim runs `pup_entry.py` as a script with Code Puppy's own interpreter, so the
+    splash is patched before Code Puppy's entry point builds it. Best effort: without
+    Code Puppy there is nothing to wrap.
+    """
+    pup_python = _find_code_puppy_python()
+    if pup_python is None:
+        return {"installed": False, "reason": "Code Puppy (`pup`) not found on PATH"}
+
+    home = (bento_home or get_bento_home()).resolve()
+    b_root = (bento_root or get_bento_suite_root()).resolve()
+    entry_py = b_root / "src" / "tanukura_bento" / "code_puppy" / "pup_entry.py"
+    target = (bin_dir or _shim_dir(home)).resolve()
+    target.mkdir(parents=True, exist_ok=True)
+
+    cmd_shim = target / "tanukura-pup.cmd"
+    _atomic_write_text(
+        cmd_shim,
+        f'@echo off\r\n"{pup_python}" "{entry_py}" %*\r\n',
+        create_backup_once=False,
+    )
+    sh_shim = target / "tanukura-pup"
+    _atomic_write_text(
+        sh_shim,
+        f'#!/usr/bin/env sh\nexec "{pup_python}" "{entry_py}" "$@"\n',
+        create_backup_once=False,
+    )
+    try:
+        sh_shim.chmod(sh_shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    except OSError:
+        pass
+
+    return {
+        "installed": True,
+        "code_puppy_python": str(pup_python),
+        "entry_script": str(entry_py),
+        "cmd_shim": str(cmd_shim),
+        "sh_shim": str(sh_shim),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -439,12 +540,19 @@ def resolve_harness_paths(
     codex_dir = home / ".codex"
     windsurf_dir = home / ".codeium" / "windsurf"
 
+    cp_mode = detect_code_puppy_target_version(cp_root, inspect_existing=True)
+    cp_config_file = (
+        cp_root / "plugins" / "tanukura" / "__init__.py"
+        if cp_mode == "1.0"
+        else cp_root / "plugins" / "tanukura" / "register_callbacks.py"
+    )
+
     return {
         "code-puppy": HarnessPaths(
             harness_id="code-puppy",
             display_name="Code Puppy (`pup` 1.0 & `code-puppy` 0.0.x)",
             root_dir=cp_root,
-            config_file=cp_root / "plugins" / "tanukura" / "register_callbacks.py",
+            config_file=cp_config_file,
             skill_or_cmd_files=(),
             detected=(
                 cp_root.exists()
@@ -588,6 +696,7 @@ def install_into_harnesses(
     bento_root: Path | None = None,
     tools_root: Path | None = None,
     sync_uc: bool = True,
+    target_version: str = "auto",
 ) -> dict[str, Any]:
     """Install Tanukura · Bento across Code Puppy and MCP harnesses (`auto`, `all`, or explicit list)."""
     b_root = (bento_root or get_bento_suite_root()).resolve()
@@ -634,13 +743,26 @@ def install_into_harnesses(
                 tools_root=t_root,
                 sync_uc=sync_uc,
                 clean_legacy_bridges=True,
+                target_version=target_version,
+            )
+            cp_mode = str(cp_res.get("target_version", "1.0"))
+            cp_cfg_file = (
+                Path(cp_res["plugin_dir"]) / "__init__.py"
+                if cp_mode == "1.0"
+                else Path(cp_res["plugin_dir"]) / "register_callbacks.py"
+            )
+            mechanism = (
+                "native-pax-plugin + abi-worker"
+                if cp_mode == "1.0"
+                else "native-plugin + abi-worker + uc-bento"
             )
             installed_reports.append(
                 {
                     "harness": hid,
                     "display_name": hp.display_name,
-                    "mechanism": "native-plugin + abi-worker + uc-bento",
-                    "config_file": str(hp.config_file),
+                    "mechanism": mechanism,
+                    "target_version": cp_mode,
+                    "config_file": str(cp_cfg_file),
                     "extra_files": [cp_res["config_path"]],
                     "uc_synced": cp_res.get("uc_sync", {}).get("installed_count", 0),
                 }
@@ -690,10 +812,37 @@ def install_into_harnesses(
     }
 
 
+def _code_puppy_plugin_dirs(puppy_home: Path, project_root: str | Path | None) -> list[Path]:
+    """Where a Tanukura plugin can live: project scope first, then user scope."""
+    dirs = [puppy_home / "plugins" / "tanukura"]
+    if project_root is not None:
+        dirs.insert(0, Path(project_root) / ".code_puppy" / "plugins" / "tanukura")
+    return dirs
+
+
+def _installed_plugin_dir(candidates: Sequence[Path]) -> Path | None:
+    """The first plugin directory whose module actually references `tanukura_bento`."""
+    for plugin_dir in candidates:
+        reg_py = plugin_dir / "register_callbacks.py"
+        init_py = plugin_dir / "__init__.py"
+        try:
+            if reg_py.is_file():
+                if "tanukura_bento" in reg_py.read_text(encoding="utf-8"):
+                    return plugin_dir
+            elif init_py.is_file():
+                txt = init_py.read_text(encoding="utf-8")
+                if any(tok in txt for tok in ("TanukuraBentoPlugin", "TanukuraPlugin", "tanukura_bento")):
+                    return plugin_dir
+        except Exception:  # noqa: BLE001 - an unreadable plugin dir is simply not installed
+            continue
+    return None
+
+
 def inspect_harness_installations(
     *,
     user_home: Path | None = None,
     puppy_home: Path | None = None,
+    project_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Audit Python runtime ABI health and installation status across all 8 harnesses."""
     rt = discover_runtime_python()
@@ -703,11 +852,11 @@ def inspect_harness_installations(
     for hid in ALL_HARNESS_IDS:
         hp = paths_map[hid]
         configured = False
-        if hp.config_file.exists():
+        if hid == "code-puppy":
+            configured = _installed_plugin_dir(_code_puppy_plugin_dirs(hp.root_dir, project_root)) is not None
+        elif hp.config_file.exists():
             try:
-                if hid == "code-puppy":
-                    configured = "tanukura_bento" in hp.config_file.read_text(encoding="utf-8")
-                elif hid == "codex":
+                if hid == "codex":
                     configured = f"[{CODEX_MCP_TABLE}]" in hp.config_file.read_text(encoding="utf-8")
                 elif hid == "opencode":
                     doc = load_json_or_jsonc_file(hp.config_file)
@@ -734,23 +883,101 @@ def inspect_harness_installations(
     }
 
 
+def _delete_tanukura_from_config_db(puppy_home: Path) -> bool:
+    db_path = puppy_home / "config.db"
+    if not db_path.is_file():
+        return False
+    with contextlib.suppress(Exception):
+        from pydantic_ai_pax.config.settings_store import SettingsStore
+
+        store = SettingsStore(db_path)
+        if any(p.id == "tanukura" for p in store.plugins()):
+            store.delete_plugin("tanukura")
+            return True
+        return False
+    try:
+        conn = sqlite3.connect(db_path, timeout=5)
+        try:
+            with conn:
+                cur = conn.execute("DELETE FROM plugins WHERE id = ?", ("tanukura",))
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("DELETE FROM plugin_requirements WHERE id = ?", ("tanukura",))
+                return cur.rowcount > 0
+        finally:
+            conn.close()
+    except Exception:
+        return False
+
+
+def _revoke_approved_files(puppy_home: Path, paths: Sequence[Path]) -> list[str]:
+    """Drop Code Puppy 1.0 SHA-256 approvals for plugin files that are being deleted."""
+    db_path = puppy_home / "config.db"
+    wanted = [str(p.resolve()) for p in paths]
+    if not wanted or not db_path.is_file():
+        return []
+    store = None
+    with contextlib.suppress(Exception):
+        from pydantic_ai_pax.config.settings_store import SettingsStore
+
+        store = SettingsStore(db_path)
+    revoke = getattr(store, "revoke_files", None) if store is not None else None
+    if revoke is not None:
+        with contextlib.suppress(Exception):
+            revoke(wanted)
+            return wanted
+    try:
+        conn = sqlite3.connect(db_path, timeout=5)
+        try:
+            placeholders = ",".join("?" * len(wanted))
+            with conn:
+                cur = conn.execute(f"DELETE FROM approved_files WHERE path IN ({placeholders})", wanted)
+                return wanted if cur.rowcount else []
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - a missing table means nothing was approved
+        return []
+
+
 def uninstall_from_harnesses(
     targets: Sequence[str] | None = None,
     *,
     user_home: Path | None = None,
     puppy_home: Path | None = None,
+    project_root: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Cleanly remove `tanukura-bento` entries from specified (or all) harnesses without touching other settings."""
+    """Cleanly remove `tanukura-bento` from specified (or all) harnesses without touching other settings.
+
+    Pass ``project_root`` to also remove a project-scoped plugin
+    (``<project>/.code_puppy/plugins/tanukura``) and the SHA-256 approval recorded for it.
+    """
     paths_map = resolve_harness_paths(user_home, puppy_home=puppy_home)
-    selected = list(ALL_HARNESS_IDS) if not targets or "all" in targets else [t.lower() for t in targets if t.lower() in paths_map]
+    selected = (
+        list(ALL_HARNESS_IDS) if not targets or "all" in targets else [t.lower() for t in targets if t.lower() in paths_map]
+    )
     removed: list[str] = []
+    removed_paths: list[str] = []
+    revoked_approvals: list[str] = []
 
     for hid in selected:
         hp = paths_map[hid]
         if hid == "code-puppy":
-            plugin_dir = hp.config_file.parent
-            if plugin_dir.exists():
+            did_remove = False
+            approved: list[Path] = []
+            for plugin_dir in _code_puppy_plugin_dirs(hp.root_dir, project_root):
+                if not plugin_dir.is_dir():
+                    continue
+                approved.extend(
+                    p for p in (plugin_dir / "__init__.py", plugin_dir / "register_callbacks.py") if p.is_file()
+                )
                 shutil.rmtree(plugin_dir)
+                removed_paths.append(str(plugin_dir))
+                did_remove = True
+            revoked_approvals.extend(_revoke_approved_files(hp.root_dir, approved))
+            if _delete_tanukura_from_config_db(hp.root_dir):
+                did_remove = True
+            if _remove_tanukura_from_mcp_store(hp.root_dir):
+                did_remove = True
+            if did_remove:
                 removed.append(hid)
             continue
 
@@ -777,4 +1004,9 @@ def uninstall_from_harnesses(
             if extra_file.exists():
                 extra_file.unlink()
 
-    return {"ok": True, "removed_from": removed}
+    return {
+        "ok": True,
+        "removed_from": removed,
+        "removed_paths": removed_paths,
+        "revoked_approvals": revoked_approvals,
+    }

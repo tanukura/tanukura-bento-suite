@@ -1,0 +1,516 @@
+{
+  "contracts": {
+    "bento_event": {
+      "json_schema": {
+        "entities": [
+          "BentoEvent"
+        ],
+        "entity_count": 1,
+        "format_id": "JSON_SCHEMA",
+        "ir_sha256": "1ed3796a1555d08d6f44051648de29e378c300c3bec318e3ae53966fe6df05d4",
+        "json_schema_sha256": "9ec7018e22f8396334b97727b67a8ef723186534341daf8d832353452a5f9045",
+        "schema_sha256": "a58e38f9bcd50e92ca9a5fd4c5014c764457ab569b117c05dc46d18699f20b97",
+        "title": "BentoEvent",
+        "version": "0.1.0"
+      },
+      "targets": {
+        "proto3": {
+          "digest": "f356a55a85b7967a0db013b991c08ffdb099c93b3b0775b7ff679243e36d5dcc",
+          "file": "proto3/bento_event.proto",
+          "format_id": "PROTOBUF"
+        },
+        "sqlite_strict": {
+          "digest": "6626d28ff9eb44c22065809c14d77e638e102d6144a4967571ec2d07b2dcd357",
+          "file": "sqlite_strict/bento_event.sql",
+          "format_id": "SQL_DDL"
+        },
+        "wit": {
+          "digest": "3906f543b6f1d89f61b4490c4b1036c54e679561985bf622c8c09748a5db90c8",
+          "file": "wit/bento_event.wit",
+          "format_id": "WIT"
+        },
+        "zod": {
+          "digest": "e7ac723e44754055301b562b9ddf66c78ecb6f30f4d57ce646060322f2ff7e75",
+          "file": "zod/bento_event.ts",
+          "format_id": "TYPESCRIPT"
+        }
+      }
+    },
+    "cartridge_manifest": {
+      "json_schema": {
+        "entities": [
+          "CartridgeManifest",
+          "CapabilityProvision",
+          "CapabilityRequirement",
+          "CartridgeCapabilities",
+          "CartridgeEvents",
+          "CartridgeLifecycle",
+          "CartridgeMetadata",
+          "CartridgePermissions",
+          "CartridgeResilience",
+          "CartridgeResources",
+          "CartridgeRuntime",
+          "CartridgeSupplyChain",
+          "CartridgeUI",
+          "CircuitBreakerConfig",
+          "FilesystemPolicy",
+          "NetworkEgressPolicy",
+          "SecretScope",
+          "TaintPolicy"
+        ],
+        "entity_count": 18,
+        "format_id": "JSON_SCHEMA",
+        "ir_sha256": "342da62b050525b586f90d6c54796331dcf63968069cf359f0e500c881f1d47f",
+        "json_schema_sha256": "97859abb4154ead43cae26e52d3a99619c241684c9ccac5ac39a1f1ea83b2b34",
+        "schema_sha256": "a26d0d005281296501b991151d13f1533131e4fc7d5880aa0cbecaf462154afc",
+        "title": "CartridgeManifest",
+        "version": "0.1.0"
+      },
+      "targets": {
+        "proto3": {
+          "digest": "5497a4ad27a7fde5154053f0ff64f7dd54acfceae8af0c3cadf921e0fae5fbd9",
+          "file": "proto3/cartridge_manifest.proto",
+          "format_id": "PROTOBUF"
+        },
+        "sqlite_strict": {
+          "digest": "2ce37ce9c10b2db129c75bf00ee3782dfe1c4b6d0d88012154112c4941bbda30",
+          "file": "sqlite_strict/cartridge_manifest.sql",
+          "format_id": "SQL_DDL"
+        },
+        "wit": {
+          "digest": "c790870392ac9ccaca5918ec3b599f3b67198bc3bb5127af92fd7427b0fdc10a",
+          "file": "wit/cartridge_manifest.wit",
+          "format_id": "WIT"
+        },
+        "zod": {
+          "digest": "7079a008cdadac2a1f18cb05b370d9c5a8d11e39980c4dcd7d2fc9304d00e370",
+          "file": "zod/cartridge_manifest.ts",
+          "format_id": "TYPESCRIPT"
+        }
+      }
+    },
+    "drift_port": {
+      "json_schema": {
+        "entities": [
+          "DriftPort",
+          "DriftScanScienceFeedRequest",
+          "DriftScanScienceFeedResponse",
+          "DriftScanUpstreamRequest",
+          "DriftScanUpstreamResponse",
+          "DriftStageParitySyncRequest",
+          "DriftStageParitySyncResponse",
+          "DriftTriageSurfaceRequest",
+          "DriftTriageSurfaceResponse"
+        ],
+        "entity_count": 9,
+        "format_id": "JSON_SCHEMA",
+        "ir_sha256": "b75217d62a31380fd7cba6a1afc3bbe9272a78791eb26676bf47155e9aba37c8",
+        "json_schema_sha256": "b212a0e5b93af2f9f37cb3056db33a621b5ad45aeef3883b43a073c9218d360f",
+        "schema_sha256": "c088786df25f38f838720c5eafb9015c5b08d8f8c13b3b549ab62d740bbf58b2",
+        "title": "DriftPort",
+        "version": "0.1.0"
+      },
+      "targets": {
+        "proto3": {
+          "digest": "a74f4721a190530f37c6fce36a8303e4a30586c7ccab319f16958f40a367e7b1",
+          "file": "proto3/drift_port.proto",
+          "format_id": "PROTOBUF"
+        },
+        "sqlite_strict": {
+          "digest": "ff7a74e6a26903a4743e9fc8b2694fba60a28cfa37ba13322279e05bcf0b85cd",
+          "file": "sqlite_strict/drift_port.sql",
+          "format_id": "SQL_DDL"
+        },
+        "wit": {
+          "digest": "107a295ef9f5f23c2a1887a1699b0d3fab7e581a3b05513f4e4dbf67f4097578",
+          "file": "wit/drift_port.wit",
+          "format_id": "WIT"
+        },
+        "zod": {
+          "digest": "e36025ebf227726d7cf14ab58b9e217c4f45da6c4e6855beb81e994310b48015",
+          "file": "zod/drift_port.ts",
+          "format_id": "TYPESCRIPT"
+        }
+      }
+    },
+    "execution_receipt": {
+      "json_schema": {
+        "entities": [
+          "ExecutionReceipt",
+          "ExecutionReceiptPredicate",
+          "HLCStamp",
+          "InTotoSubject",
+          "ReceiptActor",
+          "ReceiptArtifacts",
+          "ReceiptGovernance",
+          "ReceiptInputs",
+          "ReceiptMerkleBatch",
+          "ReceiptSignatures",
+          "ReceiptTelemetry",
+          "SignatureEntry"
+        ],
+        "entity_count": 12,
+        "format_id": "JSON_SCHEMA",
+        "ir_sha256": "6ec7302a0192e8cc23326838a1319a2ac4085a590ed34ebff6190d1c432ab808",
+        "json_schema_sha256": "42995d16b75bbd37c1ab61da59d65af23cba8acde19e4ee5834c5a2aa89820a1",
+        "schema_sha256": "58dd933528137038edac6889ca8ac6ac1af5041ffdf82643f8a0eb22f0acce07",
+        "title": "ExecutionReceipt",
+        "version": "0.1.0"
+      },
+      "targets": {
+        "proto3": {
+          "digest": "11496b16f19064c6a75790d16c17c157f0f5a0e9dc9467dd960f8758e2122f16",
+          "file": "proto3/execution_receipt.proto",
+          "format_id": "PROTOBUF"
+        },
+        "sqlite_strict": {
+          "digest": "036d93ffc9db0733bf478a5453577dc5076e4930e346ee57763ee8aa9da96dc7",
+          "file": "sqlite_strict/execution_receipt.sql",
+          "format_id": "SQL_DDL"
+        },
+        "wit": {
+          "digest": "90c3eb69da3418dffdbceba59941b21a05ba45803ec01727f09a5201ff77a7c7",
+          "file": "wit/execution_receipt.wit",
+          "format_id": "WIT"
+        },
+        "zod": {
+          "digest": "40eb94c92a6c2527000cb9eb418cebcac64223cb7755df0ab8be0d963f829079",
+          "file": "zod/execution_receipt.ts",
+          "format_id": "TYPESCRIPT"
+        }
+      }
+    },
+    "inference_port": {
+      "json_schema": {
+        "entities": [
+          "InferencePort",
+          "InferenceAutoYieldCompleteRequest",
+          "InferenceAutoYieldCompleteResponse",
+          "InferenceCompleteRequest",
+          "InferenceCompleteResponse",
+          "InferenceCompleteStreamRequest",
+          "InferenceEmbedRequest",
+          "InferenceEmbedResponse",
+          "InferenceSparkMetricsRequest",
+          "InferenceSparkMetricsResponse"
+        ],
+        "entity_count": 10,
+        "format_id": "JSON_SCHEMA",
+        "ir_sha256": "773715e3614bc03193d79d7cb8a57d80f0f80cdf643cb294889d2e6ad8e1dffb",
+        "json_schema_sha256": "45c0c796e73244be0ce4eeaaa28a1dd0d4f44d9202d419ccf22def10cca188a7",
+        "schema_sha256": "5aa945712c1b86c27f479b01a8e225a8ff3717e0657381dd13fe443e242cf13f",
+        "title": "InferencePort",
+        "version": "0.1.0"
+      },
+      "targets": {
+        "proto3": {
+          "digest": "37d3b53640c8239e35d286336564c35fc9863672d2bdeda82411e7aa54c331bc",
+          "file": "proto3/inference_port.proto",
+          "format_id": "PROTOBUF"
+        },
+        "sqlite_strict": {
+          "digest": "d1aac59a56b710f6d2b7a5f46c974c6811438ec4f8b27fb6be7c576ba48e5abc",
+          "file": "sqlite_strict/inference_port.sql",
+          "format_id": "SQL_DDL"
+        },
+        "wit": {
+          "digest": "601f29c8304039cb02f5fcfdadd152dde3bc469e7c714e600e88b13432d659ac",
+          "file": "wit/inference_port.wit",
+          "format_id": "WIT"
+        },
+        "zod": {
+          "digest": "1ceef2bf4b430282a446afc2e73fbf20f029d8196b33d369ea16f4a982ff294b",
+          "file": "zod/inference_port.ts",
+          "format_id": "TYPESCRIPT"
+        }
+      }
+    },
+    "policy_decision": {
+      "json_schema": {
+        "entities": [
+          "PolicyDecision"
+        ],
+        "entity_count": 1,
+        "format_id": "JSON_SCHEMA",
+        "ir_sha256": "cf14dbaf84c98c64d2b279b41a181cc2477a60970598a830d66c165c8526554b",
+        "json_schema_sha256": "b59427a4f9050cbafce8a16a27cf727582cbe31a24583bdcd19338e47fbb2d9e",
+        "schema_sha256": "d89bee646193104995288083d55abb93495744a7b07b20030aae116cc94aae08",
+        "title": "PolicyDecision",
+        "version": "0.1.0"
+      },
+      "targets": {
+        "proto3": {
+          "digest": "485bef2ee42fae9785673a61964b533625740f4e21788b2c5532d0e39e7ba0d8",
+          "file": "proto3/policy_decision.proto",
+          "format_id": "PROTOBUF"
+        },
+        "sqlite_strict": {
+          "digest": "77d9520e7d73fea2d07eb0e69ada98b7ed3900bd30240bc57f5eabd80fdec70c",
+          "file": "sqlite_strict/policy_decision.sql",
+          "format_id": "SQL_DDL"
+        },
+        "wit": {
+          "digest": "978e269da85cb48f64bae075002cec6f8b26ee4aff7fdc584867445e63f1def7",
+          "file": "wit/policy_decision.wit",
+          "format_id": "WIT"
+        },
+        "zod": {
+          "digest": "2b987684fda50fb924f6301f0720425bb00c8223a9c22083e73449497d6847d2",
+          "file": "zod/policy_decision.ts",
+          "format_id": "TYPESCRIPT"
+        }
+      }
+    },
+    "policy_port": {
+      "json_schema": {
+        "entities": [
+          "PolicyPort",
+          "PolicyBrokerSecretRequest",
+          "PolicyBrokerSecretResponse",
+          "PolicyCheckQuotaRequest",
+          "PolicyCheckQuotaResponse",
+          "PolicyDecision",
+          "PolicyEvaluateRequest",
+          "PolicyRequestApprovalRequest",
+          "PolicyRequestApprovalResponse"
+        ],
+        "entity_count": 9,
+        "format_id": "JSON_SCHEMA",
+        "ir_sha256": "099f1995152019197ea29bbe45ba9a631613ce2eeed169a8c744392dc6c7c93a",
+        "json_schema_sha256": "d46a80fcfe31d41b17a2e4c331b0bceb53a51f501fbdbee2f6ecc15bcce74223",
+        "schema_sha256": "31c069622ec4e328fe78263fde854c89df6087145ef489cb8b36090155e99036",
+        "title": "PolicyPort",
+        "version": "0.1.0"
+      },
+      "targets": {
+        "proto3": {
+          "digest": "f3f17b9d62a0f9ffb924853ebfdf0a5ad5159b02c7b2120065cfad9b2ad178e3",
+          "file": "proto3/policy_port.proto",
+          "format_id": "PROTOBUF"
+        },
+        "sqlite_strict": {
+          "digest": "f09885ef1c11fb2d4f858d01b67cf5d3c4a8b0bd48cf7400de19672d223d4316",
+          "file": "sqlite_strict/policy_port.sql",
+          "format_id": "SQL_DDL"
+        },
+        "wit": {
+          "digest": "2bfae8e07662cfc93dba6383b49e02baad75e85d9ac103c6b7eec8f634a4bd32",
+          "file": "wit/policy_port.wit",
+          "format_id": "WIT"
+        },
+        "zod": {
+          "digest": "e0bc1a7df0098e1c885c565647fbd2ea4bac677fa20e9e689703afbbab1e206c",
+          "file": "zod/policy_port.ts",
+          "format_id": "TYPESCRIPT"
+        }
+      }
+    },
+    "receipt_port": {
+      "json_schema": {
+        "entities": [
+          "ReceiptPort",
+          "ReceiptAnchorBatchRequest",
+          "ReceiptAnchorBatchResponse",
+          "ReceiptAppendRequest",
+          "ReceiptAppendResponse",
+          "ReceiptExportEvidenceRequest",
+          "ReceiptExportEvidenceResponse",
+          "ReceiptVerifyChainRequest",
+          "ReceiptVerifyChainResponse"
+        ],
+        "entity_count": 9,
+        "format_id": "JSON_SCHEMA",
+        "ir_sha256": "a2398b7b8ba1c0548cee1d9eaf81b7e2a4798ff507dd00f55fec5b72043eae03",
+        "json_schema_sha256": "942a5e596a38ab723b0779180c695947399e11c6bfe31f7e7b9ecfdd84ab760a",
+        "schema_sha256": "53d6ae552339b8f93f0a8738368fb23125a08478e5513ac0515debadda540ea3",
+        "title": "ReceiptPort",
+        "version": "0.1.0"
+      },
+      "targets": {
+        "proto3": {
+          "digest": "3f8a82f8160673c66183cadad6f7e7f46d7c4e7004bdf63690e57c8947a98b14",
+          "file": "proto3/receipt_port.proto",
+          "format_id": "PROTOBUF"
+        },
+        "sqlite_strict": {
+          "digest": "17e3ff30366a17fbe8da7b15c67a644388376733631941431428eb115de3a115",
+          "file": "sqlite_strict/receipt_port.sql",
+          "format_id": "SQL_DDL"
+        },
+        "wit": {
+          "digest": "2db72c5e1fb61fb299da5a7f530754f1ecaa92c554c3acd3109ae7da8979ae9f",
+          "file": "wit/receipt_port.wit",
+          "format_id": "WIT"
+        },
+        "zod": {
+          "digest": "c4d9053b407622687c8c20cb1340b3e40339865b8de378c03d528f957813a4e8",
+          "file": "zod/receipt_port.ts",
+          "format_id": "TYPESCRIPT"
+        }
+      }
+    },
+    "sandbox_port": {
+      "json_schema": {
+        "entities": [
+          "SandboxPort",
+          "SandboxExecIsolatedRequest",
+          "SandboxExecIsolatedResponse",
+          "SandboxReclaimVmMemoryRequest",
+          "SandboxReclaimVmMemoryResponse",
+          "SandboxRunTestsRequest",
+          "SandboxRunTestsResponse",
+          "SandboxVerifyPatchRequest",
+          "SandboxVerifyPatchResponse"
+        ],
+        "entity_count": 9,
+        "format_id": "JSON_SCHEMA",
+        "ir_sha256": "b2e5928c44bf560239a8ff4afebd30a485077002b1f580ce14b8ee766bdba6f2",
+        "json_schema_sha256": "bc49a11e5b0f441234c59c9a56aaaf4a2945da71972acf9b82899e511c98954c",
+        "schema_sha256": "c77059bfadacd2b607e79e068decff0ee16aafcc956123247ac1855671b2b7e0",
+        "title": "SandboxPort",
+        "version": "0.1.0"
+      },
+      "targets": {
+        "proto3": {
+          "digest": "735bf6729adfbf3e684d692eb5e30da71ba67305ade067bc6860d228bf9dacf1",
+          "file": "proto3/sandbox_port.proto",
+          "format_id": "PROTOBUF"
+        },
+        "sqlite_strict": {
+          "digest": "01ea2a6d27a6d500426a94006d44d5622cd4231295d3f5859a62c34897d59d42",
+          "file": "sqlite_strict/sandbox_port.sql",
+          "format_id": "SQL_DDL"
+        },
+        "wit": {
+          "digest": "d68daedc9ddadc241b0d95e56adee3972b548e2cd45b0ce06a081fefa31a9a65",
+          "file": "wit/sandbox_port.wit",
+          "format_id": "WIT"
+        },
+        "zod": {
+          "digest": "a751ec0001cce9888d94c180125c6718940026c496465928cdd466c4ce3dd9e0",
+          "file": "zod/sandbox_port.ts",
+          "format_id": "TYPESCRIPT"
+        }
+      }
+    },
+    "vault_port": {
+      "json_schema": {
+        "entities": [
+          "VaultPort",
+          "VaultListModelsRequest",
+          "VaultListModelsResponse",
+          "VaultMapZeroCopyRequest",
+          "VaultMapZeroCopyResponse",
+          "VaultResolveArtifactRequest",
+          "VaultResolveArtifactResponse",
+          "VaultVerifyWeightRequest",
+          "VaultVerifyWeightResponse"
+        ],
+        "entity_count": 9,
+        "format_id": "JSON_SCHEMA",
+        "ir_sha256": "30dc4b053f322ee5dee18578d99b7f03b33f00123f94b03ce371fd91caeb5252",
+        "json_schema_sha256": "68332160f558df388f03ffaae314f55fda682fe718c77e23d17d2dd39ef77893",
+        "schema_sha256": "f2be59d6fd2b26e3a4eadaed4005a8a4848fc4c0826da0fa72503895e73057ef",
+        "title": "VaultPort",
+        "version": "0.1.0"
+      },
+      "targets": {
+        "proto3": {
+          "digest": "d444877b1c3aeb9844e6f1eb2483764f1b2f186f20f996e4aebb36c4dfdd8c9e",
+          "file": "proto3/vault_port.proto",
+          "format_id": "PROTOBUF"
+        },
+        "sqlite_strict": {
+          "digest": "e39b44de7fd2010f672fb0c854dcaead03f72871df5550ed57b2653f39b77b00",
+          "file": "sqlite_strict/vault_port.sql",
+          "format_id": "SQL_DDL"
+        },
+        "wit": {
+          "digest": "53a348ee443d7e410bdda22b5c7de4f47788f82f3a1c384766ae880e003f4a52",
+          "file": "wit/vault_port.wit",
+          "format_id": "WIT"
+        },
+        "zod": {
+          "digest": "8d8beadc3c108c6fe63cdc208c068c0d2aaa801b079dfa0c8be2d07bc57802ec",
+          "file": "zod/vault_port.ts",
+          "format_id": "TYPESCRIPT"
+        }
+      }
+    },
+    "wire_error": {
+      "json_schema": {
+        "entities": [
+          "BentoRpcError",
+          "WireErrorData"
+        ],
+        "entity_count": 2,
+        "format_id": "JSON_SCHEMA",
+        "ir_sha256": "59badfc15454d46084dce7a4c6fde7200c5d2ded769e90c812a43026e4b6031a",
+        "json_schema_sha256": "b7e236cb662f416666e07e7c6b9d3fe00830b72920c524ae81724029d11f0a1b",
+        "schema_sha256": "3bda67b11f659d5cf6ba83848b0532737b83c77a838d51f0395eaea8639540f1",
+        "title": "BentoRpcError",
+        "version": "0.1.0"
+      },
+      "targets": {
+        "proto3": {
+          "digest": "00d3b49a014fb6bb15970fbcd1c2b922e805d47a2e784aa10fcf579592f63f30",
+          "file": "proto3/wire_error.proto",
+          "format_id": "PROTOBUF"
+        },
+        "sqlite_strict": {
+          "digest": "c7ddc45e2cd055a46d891e35490c7e099ddb84ea7233933a96292a2750e2370b",
+          "file": "sqlite_strict/wire_error.sql",
+          "format_id": "SQL_DDL"
+        },
+        "wit": {
+          "digest": "670d0bf4d888ded0f345b3ef6c75e7ab5079bea1b37d2a51ad9c562696d0de69",
+          "file": "wit/wire_error.wit",
+          "format_id": "WIT"
+        },
+        "zod": {
+          "digest": "cff68330098f05b196c2b1db5fa84ae6dc3f135c4258d0ef82f68cea08f797e8",
+          "file": "zod/wire_error.ts",
+          "format_id": "TYPESCRIPT"
+        }
+      }
+    },
+    "wire_request": {
+      "json_schema": {
+        "entities": [
+          "WireRequest",
+          "BentoContextMetadata"
+        ],
+        "entity_count": 2,
+        "format_id": "JSON_SCHEMA",
+        "ir_sha256": "c86482655d3d0c162239adf5965c34ade99abdfc8508569643b83a0eb5ac1801",
+        "json_schema_sha256": "80bad4fb3404ed89ff11ce6d362267f3e52ba35dc5e1cb62d8064228b69d3db7",
+        "schema_sha256": "7e276bf2f6c798ea84488bc566d935582f1e0b04eafc167f8965ec950165f3cb",
+        "title": "WireRequest",
+        "version": "0.1.0"
+      },
+      "targets": {
+        "proto3": {
+          "digest": "86995136cf5423a572a516d7fcc3c2d23f8343091299a3834bd238852b68a99d",
+          "file": "proto3/wire_request.proto",
+          "format_id": "PROTOBUF"
+        },
+        "sqlite_strict": {
+          "digest": "95dc3e9d6c7d395ad5a17c8bf476308d7c39652403a00e2648dbb61030c79a50",
+          "file": "sqlite_strict/wire_request.sql",
+          "format_id": "SQL_DDL"
+        },
+        "wit": {
+          "digest": "4aa06275497d7d6fee35bdbcc65e5191dbec4c5c6c13c7dd7e82b364f207b676",
+          "file": "wit/wire_request.wit",
+          "format_id": "WIT"
+        },
+        "zod": {
+          "digest": "9adba7b4acc60effa54d29aa51dbc696af812887250ce441304abad60b606f5b",
+          "file": "zod/wire_request.ts",
+          "format_id": "TYPESCRIPT"
+        }
+      }
+    }
+  },
+  "spec_version": "1.0"
+}

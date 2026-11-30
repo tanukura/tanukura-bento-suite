@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package bento_rpc_error;
+
+message BentoRpcError {
+  int64 code = 1;
+  string message = 2;
+  optional WireErrorData data = 3;
+}
+
+message WireErrorData {
+  string error_code = 1;
+  bool retryable = 2;
+  optional int64 retry_after_ms = 3;
+  optional int64 http_status = 4;
+  optional string policy_decision = 5;
+}

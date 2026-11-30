@@ -13,6 +13,7 @@ import httpx
 from tanukura_bento.auth import auth_headers
 from tanukura_bento.manifest import BentoEvent, get_bento_home
 from tanukura_bento.registry import BentoRegistry
+from tanukura_bento.storage.sqlite_kit import open_strict_sqlite
 
 
 class BentoClient:
@@ -77,10 +78,7 @@ class BentoEventBus:
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=20.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        return conn
+        return open_strict_sqlite(self.db_path, synchronous="NORMAL")
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:

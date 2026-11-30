@@ -31,15 +31,44 @@ def test_bento_suite_install_into_code_puppy_and_cli(tmp_path: Path) -> None:
     legacy_cc.mkdir(parents=True)
     (legacy_cc / "register_callbacks.py").write_text("# legacy", encoding="utf-8")
 
-    res = install_into_code_puppy(puppy_home=puppy_home, sync_uc=True, clean_legacy_bridges=True)
+    # 1. Explicit 0.0.x legacy install writes register_callbacks.py & UC wrappers
+    res = install_into_code_puppy(
+        puppy_home=puppy_home,
+        sync_uc=True,
+        clean_legacy_bridges=True,
+        target_version="0.0.x",
+    )
     assert res["installed"] is True
     assert res["owner"] == "tanukura-bento-suite"
+    assert res["target_version"] == "0.0.x"
     assert not legacy_cc.exists()
 
     reg_file = puppy_home / "plugins" / "tanukura" / "register_callbacks.py"
     assert reg_file.exists()
     reg_source = reg_file.read_text(encoding="utf-8")
     assert "from tanukura_bento.code_puppy.plugin import register_code_puppy_plugin" in reg_source
+
+    # Toggle cartridge updates UC `enabled` flag in 0.0.x
+    set_cartridge_enabled("sonic-synthesis", True, puppy_home=puppy_home, reload_agent=False)
+    ss_uc = (puppy_home / "plugins" / "universal_constructor" / "bento" / "sonic_synthesis.py").read_text(encoding="utf-8")
+    assert '"enabled": True' in ss_uc
+
+    # 2. Upgrading same puppy_home to 1.0 removes stale register_callbacks.py & UC wrappers
+    res_v1 = install_into_code_puppy(
+        puppy_home=puppy_home,
+        sync_uc=True,
+        clean_legacy_bridges=True,
+        target_version="1.0",
+    )
+    assert res_v1["installed"] is True
+    assert res_v1["target_version"] == "1.0"
+    assert not reg_file.exists()
+    init_file = puppy_home / "plugins" / "tanukura" / "__init__.py"
+    assert init_file.exists()
+    init_src = init_file.read_text(encoding="utf-8")
+    assert "TanukuraBentoPlugin" in init_src
+    assert "class TanukuraPlugin(TanukuraBentoPlugin):" in init_src
+    assert not (puppy_home / "plugins" / "universal_constructor" / "bento" / "sonic_synthesis.py").exists()
 
     # Verify CLI `bento install-puppy --json`
     runner = CliRunner()
@@ -52,11 +81,6 @@ def test_bento_suite_install_into_code_puppy_and_cli(tmp_path: Path) -> None:
     help_res = runner.invoke(app, ["puppy", "help"])
     assert help_res.exit_code == 0
     assert "/tanukura" in help_res.stdout and "/t" in help_res.stdout and "/狸" in help_res.stdout
-
-    # Toggle cartridge updates UC `enabled` flag
-    set_cartridge_enabled("sonic-synthesis", True, puppy_home=puppy_home, reload_agent=False)
-    ss_uc = (puppy_home / "plugins" / "universal_constructor" / "bento" / "sonic_synthesis.py").read_text(encoding="utf-8")
-    assert '"enabled": True' in ss_uc
 
 
 def test_bento_ui_standard_orange_preset_and_marquee(tmp_path: Path) -> None:

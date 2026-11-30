@@ -1,0 +1,75 @@
+package tanukura:drift-port@0.1.0;
+
+interface drift-port-types {
+  variant request-value {
+    drift-scan-upstream-request(drift-scan-upstream-request),
+    drift-triage-surface-request(drift-triage-surface-request),
+    drift-stage-parity-sync-request(drift-stage-parity-sync-request),
+    drift-scan-science-feed-request(drift-scan-science-feed-request),
+  }
+
+  variant response-value {
+    drift-scan-upstream-response(drift-scan-upstream-response),
+    drift-triage-surface-response(drift-triage-surface-response),
+    drift-stage-parity-sync-response(drift-stage-parity-sync-response),
+    drift-scan-science-feed-response(drift-scan-science-feed-response),
+  }
+
+  record drift-port {
+    operation: string,
+    request: request-value,
+    response: option<response-value>,
+    contract-id: option<string>,
+    timeout-ms: option<s64>,
+    idempotent: option<bool>,
+    receipt-type: option<string>,
+  }
+
+  record drift-scan-science-feed-request {
+    feed-url: string,
+    max-items: option<s64>,
+  }
+
+  record drift-scan-science-feed-response {
+    new-papers: option<list<string>>,
+    scanned-count: s64,
+  }
+
+  record drift-scan-upstream-request {
+    stream-id: string,
+    upstream-repo: string,
+    base-sha: string,
+    head-sha: string,
+    watched-paths: option<list<string>>,
+  }
+
+  record drift-scan-upstream-response {
+    drift-severity: string,
+    breaking-symbols: option<list<string>>,
+    worktree-branch: option<string>,
+    eval-gate-required: option<bool>,
+  }
+
+  record drift-stage-parity-sync-request {
+    stream-id: string,
+    head-sha: string,
+    target-branch: string,
+  }
+
+  record drift-stage-parity-sync-response {
+    worktree-branch: string,
+    tests-passed: bool,
+    parity-sha256: string,
+  }
+
+  record drift-triage-surface-request {
+    stream-id: string,
+    changed-symbols: list<string>,
+  }
+
+  record drift-triage-surface-response {
+    drift-severity: string,
+    affected-cartridges: option<list<string>>,
+    recommended-action: string,
+  }
+}

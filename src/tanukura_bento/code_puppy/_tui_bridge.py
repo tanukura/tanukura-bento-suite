@@ -27,8 +27,9 @@ def ensure_tanukura_tui_on_path() -> None:
     bento_root = Path(__file__).resolve().parents[3]
     candidates.append(bento_root.parent / "tanukura-tui" / "src")
 
-    appdata = os.environ.get("APPDATA") or str(Path.home() / ".config")
-    meta_file = Path(appdata) / "tanukura" / "bento" / "installation.json"
+    from tanukura_bento.manifest import get_bento_home
+
+    meta_file = get_bento_home() / "installation.json"
     if meta_file.exists():
         try:
             meta = json.loads(meta_file.read_text(encoding="utf-8"))

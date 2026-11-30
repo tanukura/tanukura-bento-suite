@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Result returned by `PolicyPort.evaluate`.",
+  "properties": {
+    "decision": {
+      "enum": [
+        "ALLOW",
+        "DENY",
+        "ALLOW_WITH_APPROVAL"
+      ],
+      "title": "Decision",
+      "type": "string"
+    },
+    "policy_bundle_id": {
+      "default": "",
+      "title": "Policy Bundle Id",
+      "type": "string"
+    },
+    "policy_bundle_sha256": {
+      "default": "",
+      "title": "Policy Bundle Sha256",
+      "type": "string"
+    },
+    "reason_code": {
+      "default": "",
+      "title": "Reason Code",
+      "type": "string"
+    },
+    "reason": {
+      "default": "",
+      "title": "Reason",
+      "type": "string"
+    },
+    "rule_id": {
+      "default": "",
+      "title": "Rule Id",
+      "type": "string"
+    },
+    "violated_rule_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Violated Rule Id"
+    },
+    "approval_token_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Approval Token Id"
+    }
+  },
+  "required": [
+    "decision"
+  ],
+  "title": "PolicyDecision",
+  "type": "object"
+}

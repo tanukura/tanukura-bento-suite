@@ -1,0 +1,12 @@
+syntax = "proto3";
+
+package bento_event;
+
+message BentoEvent {
+  optional string id = 1;
+  string topic = 2;
+  string source_app = 3;
+  optional string timestamp = 4;
+  optional string payload = 5;
+  optional string correlation_id = 6;
+}

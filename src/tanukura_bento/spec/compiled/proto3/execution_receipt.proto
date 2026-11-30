@@ -1,0 +1,117 @@
+syntax = "proto3";
+
+package execution_receipt;
+
+message ExecutionReceipt {
+  optional string _type = 1;
+  repeated InTotoSubject subject = 2;
+  optional string predicateType = 3;
+  optional ExecutionReceiptPredicate predicate = 4;
+  optional ReceiptSignatures signatures = 5;
+  optional string receipt_id = 6;
+  optional int64 seq = 7;
+  optional string cartridge_id = 8;
+  optional string capability = 9;
+  optional string input_sha256 = 10;
+  optional string output_sha256 = 11;
+  optional string prev_receipt_sha256 = 12;
+  optional string batch_merkle_root = 13;
+  repeated string merkle_inclusion_proof = 14;
+  optional string host_attestation = 15;
+  optional string timestamp = 16;
+  optional HlcStamp hlc = 17;
+  optional string taint_level = 18;
+  optional string policy_decision = 19;
+}
+
+message ExecutionReceiptPredicate {
+  optional string receipt_id = 1;
+  optional string ledger_instance_uuid = 2;
+  optional string tenant_id = 3;
+  optional string workspace_id = 4;
+  optional string workflow_run_id = 5;
+  optional string parent_receipt_id = 6;
+  optional int64 seq = 7;
+  optional string prev_receipt_sha256 = 8;
+  optional string decision = 9;
+  optional string timestamp = 10;
+  optional HlcStamp hlc = 11;
+  optional string cartridge_id = 12;
+  optional string capability = 13;
+  optional string operation = 14;
+  optional string input_sha256 = 15;
+  optional string output_sha256 = 16;
+  optional ReceiptActor actor = 17;
+  optional ReceiptInputs inputs = 18;
+  optional ReceiptArtifacts artifacts = 19;
+  optional ReceiptGovernance governance = 20;
+  optional ReceiptTelemetry telemetry = 21;
+  optional ReceiptMerkleBatch merkle_batch = 22;
+}
+
+message HlcStamp {
+  int64 wall_epoch_ms = 1;
+  optional int64 logical = 2;
+  optional int64 boot_epoch = 3;
+  optional int64 clock_skew_ms = 4;
+}
+
+message InTotoSubject {
+  string name = 1;
+  string digest = 2;
+}
+
+message ReceiptActor {
+  optional string principal_hash = 1;
+  optional string spiffe_id = 2;
+  string cartridge_id = 3;
+  optional string cartridge_version = 4;
+  optional string cartridge_digest = 5;
+}
+
+message ReceiptArtifacts {
+  optional string model_id = 1;
+  optional string model_sha256 = 2;
+  optional string sandbox_profile = 3;
+  optional string output_sha256 = 4;
+}
+
+message ReceiptGovernance {
+  optional string policy_engine = 1;
+  optional string policy_bundle_id = 2;
+  optional string policy_bundle_sha256 = 3;
+  optional string policy_decision = 4;
+  optional string human_approval_jws_thumbprint = 5;
+  optional string eval_status = 6;
+}
+
+message ReceiptInputs {
+  string operation = 1;
+  string input_sha256 = 2;
+  optional string taint_level = 3;
+  optional string idempotency_key = 4;
+}
+
+message ReceiptMerkleBatch {
+  string batch_id = 1;
+  string batch_merkle_root = 2;
+  repeated string merkle_inclusion_proof = 3;
+}
+
+message ReceiptSignatures {
+  optional SignatureEntry worker_claim = 1;
+  SignatureEntry host_attestation = 2;
+}
+
+message ReceiptTelemetry {
+  optional int64 duration_ms = 1;
+  optional int64 tokens_in = 2;
+  optional int64 tokens_out = 3;
+  optional double estimated_cost_usd = 4;
+}
+
+message SignatureEntry {
+  optional string alg = 1;
+  string kid = 2;
+  string jws = 3;
+}

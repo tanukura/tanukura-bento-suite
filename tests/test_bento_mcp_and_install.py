@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 from tanukura_bento import (
     ALL_HARNESS_IDS,
     BentoMCPDispatcher,
+    auth_headers,
     inspect_harness_installations,
     install_into_harnesses,
     invoke_tool_via_isolated_worker,
@@ -117,7 +118,8 @@ def test_mcp_server_dynamic_loadout_multimodal_png_and_stdio(tmp_path: Path) -> 
 
 def test_hub_streamable_http_mcp_endpoint(tmp_path: Path, monkeypatch: object) -> None:
     """Verify `bento hub` serves MCP Streamable HTTP (`GET /mcp` and `POST /mcp`) cleanly."""
-    monkeypatch.setenv("BENTO_HOME", str(tmp_path / "bento_home"))  # type: ignore[attr-defined]
+    monkeypatch.setenv("TANUKURA_BENTO_HOME", str(tmp_path / "bento_home"))  # type: ignore[attr-defined]
+    monkeypatch.delenv("BENTO_TOKEN", raising=False)  # type: ignore[attr-defined]
     monkeypatch.setenv("TANUKURA_PUPPY_HOME", str(tmp_path / ".code_puppy"))  # type: ignore[attr-defined]
     set_cartridge_enabled("schema-smith", True, puppy_home=tmp_path / ".code_puppy", reload_agent=False)
 
@@ -128,7 +130,7 @@ def test_hub_streamable_http_mcp_endpoint(tmp_path: Path, monkeypatch: object) -
     assert info.status_code == 200
     assert info.json()["server"] == "tanukura-bento"
 
-    rpc = client.post("/mcp", json={"jsonrpc": "2.0", "id": 99, "method": "tools/list"})
+    rpc = client.post("/mcp", json={"jsonrpc": "2.0", "id": 99, "method": "tools/list"}, headers=auth_headers())
     assert rpc.status_code == 200
     tool_names = {t["name"] for t in rpc.json()["result"]["tools"]}
     assert "tanukura_bento_loadout" in tool_names

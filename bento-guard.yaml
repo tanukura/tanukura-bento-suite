@@ -1,0 +1,35 @@
+schema_version: '1.0'
+# `bento guard scan-all .` must prove the *shipped* code is clean-room.
+# The suite's own `tests/` and `e2e_suite/` embed synthetic secrets, workstation paths and
+# Zone 0 vocabulary on purpose (they are the fixtures that prove the scanner blocks them).
+# The Zone 0 deny-list itself lives in the private vault (Playbook 00 §4.B `private_denylist_ref`),
+# so this public repository declares no lexical deny terms of its own.
+denylist_terms: []
+exclude_globs:
+  - '.git/*'
+  - '.venv/*'
+  - 'venv/*'
+  - 'node_modules/*'
+  - '__pycache__/*'
+  - '.pytest_cache/*'
+  - '.pytest_tmp/*'
+  - '.pydantic-ai-harness/*'
+  - '.ruff_cache/*'
+  - 'dist/*'
+  - 'build/*'
+  - 'web_dist/*'
+  - '*.pyc'
+  - '*.png'
+  - '*.jpg'
+  - '*.ico'
+  - '*.woff2'
+  - '*.zst'
+  - '*.lock'
+  - 'uv.lock'
+  - 'bun.lock'
+  - 'tests/*'
+  - 'e2e_suite/*'
+  # `update.md` is the work order for this workspace (it quotes local workstation paths), and
+  # `tanukura-suite-private/` is the Zone 0 vault: neither ships with the public repositories.
+  - 'update.md'
+  - 'tanukura-suite-private/*'

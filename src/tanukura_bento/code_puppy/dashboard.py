@@ -52,12 +52,47 @@ from tanukura_bento.code_puppy.catalog import (  # noqa: E402
     toggle_cartridge,
 )
 from tanukura_bento.code_puppy.commands import dispatch_studio_subcommand  # noqa: E402
+from tanukura_bento.manifest import get_bento_home  # noqa: E402
+from tanukura_bento.telemetry import collect_spark_dashboard_state  # noqa: E402
+from tanukura_bento.code_puppy import tensor_feed  # noqa: E402
+
+SPARK_FALLBACK_FRESH_S = 15 * 60
+"""Without the tanukura-tensor service, the old telemetry.db rows are shown only if this recent
+(stale test rows such as codestral-live / vm-vanguard no longer pose as live nodes)."""
+
+
+def _fresh(ts: object, now: float, max_age_s: float) -> bool:
+    from datetime import datetime, timezone
+
+    text = str(ts or '').strip()
+    try:
+        epoch = float(text)
+    except ValueError:
+        try:
+            dt = datetime.fromisoformat(text.replace('Z', '+00:00'))
+        except ValueError:
+            return False
+        epoch = (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()  # sqlite stamps are UTC
+    return epoch >= now - max_age_s
+
+
+def only_fresh_spark_state(st: dict[str, Any], *, now: float | None = None,
+                           max_age_s: float = SPARK_FALLBACK_FRESH_S) -> dict[str, Any]:
+    """Drop nodes whose newest sample is older than `max_age_s`; no fresh node, no series."""
+    now = time.time() if now is None else now
+    nodes = [n for n in st.get('nodes') or [] if _fresh(n.get('timestamp'), now, max_age_s)]
+    out = {**st, 'nodes': nodes}
+    if not nodes:
+        out.update(decode_series=[], prefill_series=[], latest_decode=0.0, latest_prefill=0.0, peak_vram_pressure=0.0)
+    return out
 
 
 def build_code_puppy_dashboard_app(
     *,
     puppy_home: Path | None = None,
+    bento_home: Path | None = None,
     open_browser: bool = False,
+    view_index: int = 0,
     **tui_kwargs: Any,
 ) -> tuple[TuiApp, dict[str, Any]]:
     """Construct the live Code Puppy + Tanukura Bento Command Center `TuiApp`.
@@ -67,36 +102,45 @@ def build_code_puppy_dashboard_app(
     """
     cfg_init = load_config(puppy_home)
     sync_appearance_from_config(cfg_init)
+    effective_bento_home = Path(bento_home).resolve() if bento_home is not None else get_bento_home()
 
     tracker: dict[str, Any] = {"loadout_changed": False}
     token_history = MetricBuffer(60, label="Active Tokens", unit=" tok")
     mesh_latency = MetricBuffer(60, label="Mesh Peak Latency", unit="ms")
-    spark_decode_history = MetricBuffer(
-        52,
-        [
-            210.0, 185.0, 420.0, 960.0, 1120.0, 1085.0, 1040.0, 995.0, 940.0, 760.0, 220.0, 190.0,
-            390.0, 1010.0, 1155.0, 1110.0, 1060.0, 1015.0, 955.0, 790.0, 240.0, 440.0, 980.0, 1140.0,
-            1095.0, 1050.0, 990.0, 925.0,
-        ],
-        label="Samuri-Ronin Decode",
-        unit=" tok/s",
-    )
-    spark_prefill_history = MetricBuffer(
-        52,
-        [
-            6200.0, 4800.0, 228000.0, 142000.0, 11000.0, 8400.0, 7200.0, 44000.0, 9100.0, 5600.0, 3800.0, 5100.0,
-            241000.0, 156000.0, 12400.0, 9200.0, 6800.0, 39000.0, 8200.0, 4900.0, 4100.0, 219000.0, 134000.0, 10800.0,
-            8600.0, 7400.0, 46000.0, 9800.0,
-        ],
-        label="Samuri-Ronin Prefill",
-        unit=" tok/s",
-    )
+    spark_decode_history = MetricBuffer(52, label="Spark Decode", unit=" tok/s")
+    spark_prefill_history = MetricBuffer(52, label="Spark Prefill", unit=" tok/s")
     session_logs: RingBuffer[LogEntry] = RingBuffer(80)
 
-    spark_tp_nodes: list[dict[str, Any]] = [
-        {"id": "spark-01", "name": "dgx-spark-01", "tp_role": "TP0-Katana", "model": "Samuri-Ronin-v1.0", "status": "online", "ram_gb": 108.4, "disk_tb": 2.9, "rdma_gbps": 191},
-        {"id": "spark-02", "name": "dgx-spark-02", "tp_role": "TP1-Wakizashi", "model": "Samuri-Ronin-v1.0", "status": "warning", "ram_gb": 121.6, "disk_tb": 2.9, "rdma_gbps": 164},
-    ]
+    spark_state_ref: dict[str, Any] = {
+        "nodes": [],
+        "latest_decode": 0.0,
+        "latest_prefill": 0.0,
+        "peak_vram_pressure": 0.0,
+        "bentod_online": False,
+        "endpoint": None,
+    }
+
+    tensor = tensor_feed.TensorFeed(min_interval_s=1.0, timeout_s=0.6)
+    temp_unit = {"unit": tensor_feed.load_temp_unit()}
+
+    def _sync_spark_telemetry() -> dict[str, Any]:
+        # Live first: tanukura-tensor's monitor (per-node dots, decode/prefill, temps).
+        snap = tensor.poll(force=True)
+        if snap:
+            st = tensor_feed.spark_dashboard_state(snap, temp_unit["unit"])
+        else:
+            st = only_fresh_spark_state(collect_spark_dashboard_state(effective_bento_home, limit=52, probe_http=True))
+        spark_decode_history.clear()
+        if st["decode_series"]:
+            spark_decode_history.extend(st["decode_series"])
+        spark_prefill_history.clear()
+        if st["prefill_series"]:
+            spark_prefill_history.extend(st["prefill_series"])
+        spark_state_ref.clear()
+        spark_state_ref.update(st)
+        return st
+
+    _sync_spark_telemetry()
 
     init_summary = get_suite_token_summary(cfg_init, puppy_home)
     token_history.record(float(init_summary["active_tokens"]))
@@ -127,13 +171,15 @@ def build_code_puppy_dashboard_app(
                 }
             )
 
-        bus_events = read_recent_bento_events(limit=25)
+        spark_st = _sync_spark_telemetry()
+        bus_events = spark_st.get("recent_events") or read_recent_bento_events(limit=25)
         return {
             "cfg": cfg,
             "summary": summary,
             "services": services,
             "cartridges": cart_rows,
             "bus_events": bus_events,
+            "spark": spark_st,
         }
 
     def _poll_harnesses() -> list[dict[str, Any]]:
@@ -405,99 +451,107 @@ def build_code_puppy_dashboard_app(
             ],
         )
 
+        def _refresh_spark_action(_act_ctx: ActionContext) -> str:
+            st = _sync_spark_telemetry()
+            live_src.poll_now()
+            return f"Refreshed Spark telemetry ({len(st['nodes'])} nodes)"
+
         def _reclaim_spark_ram(act_ctx: ActionContext) -> str:
+            import urllib.request
+
+            from tanukura_bento.auth import auth_headers
+            from tanukura_bento.node_doctor import run_cluster_doctor
+
             row = act_ctx.target
-            if not isinstance(row, dict):
-                return "No Spark node selected"
-            target = next((n for n in spark_tp_nodes if n["id"] == row["id"]), None)
-            if target is None:
-                return "Spark node not found"
-            reclaimed = max(2.0, round(float(target["ram_gb"]) - 96.2, 1))
-            target["ram_gb"] = min(float(target["ram_gb"]), 96.2)
-            target["status"] = "online"
-            target["rdma_gbps"] = 194
-            spark_decode_history.record(1165.0)
-            spark_prefill_history.record(242000.0)
-            session_logs.append(
-                LogEntry(time.strftime("%H:%M:%S"), "OK", target["name"], f"Reclaimed {reclaimed:.1f} GB Unified RAM -> Samuri-Ronin-v1.0 full speed")
-            )
-            return f"Reclaimed {reclaimed:.1f}GB on {target['name']}"
+            node_label = str(row.get("name") or "cluster") if isinstance(row, dict) else "cluster"
+            endpoint = spark_state_ref.get("endpoint")
+            if endpoint:
+                url = f"{str(endpoint).rstrip('/')}/c/vm-vanguard/api/vms/memory/reclaim"
+                body = json.dumps({"reason": f"bento dash reclaim on {node_label}", "only_auto_yieldable": True}).encode("utf-8")
+                req = urllib.request.Request(
+                    url,
+                    data=body,
+                    method="POST",
+                    headers={"Content-Type": "application/json", **auth_headers()},
+                )
+                try:
+                    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                    with opener.open(req, timeout=2.0) as resp:
+                        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                        reclaimed_mb = int(data.get("reclaimed_mb") or 0)
+                        _sync_spark_telemetry()
+                        session_logs.append(
+                            LogEntry(time.strftime("%H:%M:%S"), "OK", "vm-vanguard", f"Reclaimed {reclaimed_mb} MiB via bentod")
+                        )
+                        return f"Reclaimed {reclaimed_mb} MiB via vm-vanguard"
+                except Exception as exc:
+                    session_logs.append(LogEntry(time.strftime("%H:%M:%S"), "WARN", "vm-vanguard", f"Reclaim failed: {exc}"))
+                    return f"Reclaim unavailable ({exc})"
 
-        def _toggle_spark_node(act_ctx: ActionContext) -> str:
-            row = act_ctx.target
-            if not isinstance(row, dict):
-                return "No Spark node selected"
-            target = next((n for n in spark_tp_nodes if n["id"] == row["id"]), None)
-            if target is None:
-                return "Spark node not found"
-            nxt = "standby" if target["status"] != "standby" else "online"
-            target["status"] = nxt
-            target["rdma_gbps"] = 0 if nxt == "standby" else 190
-            tp_cnt = sum(1 for n in spark_tp_nodes if n["status"] != "standby")
-            spark_decode_history.record(1090.0 if tp_cnt >= 2 else (540.0 if tp_cnt == 1 else 0.0))
-            return f"{target['name']} -> {nxt} (TP={tp_cnt})"
+            doc = run_cluster_doctor(hosts=None, fix=True)
+            reclaimed_mib = sum(float(n.get("reclaimed_mib") or 0.0) for n in doc.get("nodes", []))
+            if doc.get("nodes"):
+                _sync_spark_telemetry()
+                session_logs.append(
+                    LogEntry(time.strftime("%H:%M:%S"), "OK", node_label, f"Cluster doctor reclaimed {reclaimed_mib:.1f} MiB")
+                )
+                return f"Reclaimed {reclaimed_mib:.1f} MiB on {node_label}"
+            return "No active vm-vanguard or SSH cluster target online"
 
-        def _katana_burst(_act_ctx: ActionContext) -> str:
-            spark_prefill_history.record(244500.0)
-            spark_decode_history.record(1158.0)
-            return "Samuri-Ronin-v1.0 burst: 244.5k prefill / 1,158 decode tok/s!"
+        refresh_spark_act = DashboardAction("refresh_spark", "r", "refresh", _refresh_spark_action)
 
-        burst_spark_act = DashboardAction("katana_burst", "b", "katana burst", _katana_burst)
+        def _toggle_temp_unit(_act_ctx: ActionContext) -> str:
+            temp_unit["unit"] = "F" if temp_unit["unit"] == "C" else "C"
+            tensor_feed.save_temp_unit(temp_unit["unit"])
+            _sync_spark_telemetry()
+            return f"Temperatures in °{temp_unit['unit']}"
+
+        temp_unit_act = DashboardAction("temp_unit", "c", "°C/°F", _toggle_temp_unit)
         reclaim_spark_act = DashboardAction(
             "reclaim_spark",
             "x",
             "reclaim RAM",
             _reclaim_spark_ram,
-            confirm="Reclaim leaked Unified RAM on '{name}' (128 GB RAM · 4 TB NVMe)?",
+            confirm="Invoke vm-vanguard / cluster memory reclaim on '{name}'?",
             dry_run_fn=lambda r: (
-                f"1. Cap polkitd / wireplumber cgroups on {r.get('name')} ({r.get('ram_gb')}/128 GB)\n"
-                f"2. Keep Samuri-Ronin-v1.0 4.0 TB NVMe mmap warm ({r.get('disk_tb')}/4.0 TB)\n"
-                f"3. Re-sync QSFP56 200GbE TP=2 katana shard"
+                f"Target Node : {r.get('name')}\n"
+                f"Model       : {r.get('model_id')}\n"
+                f"Decode      : {r.get('decode_fmt')} tok/s"
             ),
-            guard="status != 'standby'",
         )
-        toggle_spark_act = DashboardAction("toggle_spark", " ", "join/drain TP", _toggle_spark_node)
 
         def _spark_gauges() -> list[GaugeItem]:
-            active = [n for n in spark_tp_nodes if n["status"] != "standby"]
-            ram_used = sum(float(n["ram_gb"]) for n in active)
-            ram_cap = float(max(128, len(active) * 128))
-            disk_used = sum(float(n["disk_tb"]) for n in spark_tp_nodes)
-            disk_cap = float(len(spark_tp_nodes) * 4)
-            avg_rdma = sum(float(n["rdma_gbps"]) for n in active) / max(1, len(active)) if active else 0.0
+            if spark_state_ref.get("meters"):
+                return [GaugeItem(lbl, v, mx, u, warn_ratio=w, crit_ratio=c, group=g) for g, lbl, v, mx, u, w, c in spark_state_ref["meters"]]
+            nodes = spark_state_ref.get("nodes") or []
+            active_cnt = sum(1 for n in nodes if n.get("status") != "standby")
+            latest_dec = float(spark_state_ref.get("latest_decode") or 0.0)
+            peak_vram = float(spark_state_ref.get("peak_vram_pressure") or 0.0)
             return [
-                GaugeItem("Unified RAM (2x128G)", round(ram_used, 1), ram_cap, " GB", warn_ratio=0.84, crit_ratio=0.94),
-                GaugeItem("NVMe Vault (2x4TB)", round(disk_used, 1), disk_cap, " TB", warn_ratio=0.80, crit_ratio=0.92),
-                GaugeItem("QSFP56 TP=2 Link", round(avg_rdma, 0), 200.0, " Gbps", warn_ratio=0.88, crit_ratio=0.97),
+                GaugeItem("Active Nodes", float(active_cnt), float(max(1, len(nodes) or 1)), " nodes", warn_ratio=0.9, crit_ratio=1.1),
+                GaugeItem("Latest Decode", round(latest_dec, 1), max(100.0, round(latest_dec * 1.25, 1)), " tok/s", warn_ratio=0.85, crit_ratio=0.98),
+                GaugeItem("VRAM Pressure", round(peak_vram * 100.0, 1), 100.0, " %", warn_ratio=0.84, crit_ratio=0.94),
             ]
 
         def _spark_rows() -> list[dict[str, Any]]:
-            return [
-                {
-                    **n,
-                    "ram_fmt": f"{n['ram_gb']:.1f}/128G",
-                    "disk_fmt": f"{n['disk_tb']:.1f}/4.0T",
-                }
-                for n in spark_tp_nodes
-            ]
+            return list(spark_state_ref.get("nodes") or [])
 
         spark_view = DashboardView(
-            "Samuri-Ronin TP=2",
-            kanji="剣術",
+            "Spark Telemetry",
+            kanji="閃光",
             tiles=[
                 TileSpec(
                     "sp_decode",
                     TimeSeriesTile(
-                        "DECODE · Samuri-Ronin-v1.0",
+                        "DECODE THROUGHPUT (tok/s)",
                         spark_decode_history,
                         kanji="斬撃",
                         unit=" tok/s",
                         min_val=0.0,
-                        max_val=1200.0,
-                        warn_above=1080.0,
+                        max_val=None,
                         fill=False,
                         role="focus",
-                        actions=[burst_spark_act],
+                        actions=[refresh_spark_act],
                     ),
                     col_span=6,
                     min_height=8,
@@ -507,16 +561,15 @@ def build_code_puppy_dashboard_app(
                 TileSpec(
                     "sp_prefill",
                     TimeSeriesTile(
-                        "PREFILL · Samuri-Ronin-v1.0",
+                        "PREFILL THROUGHPUT (tok/s)",
                         spark_prefill_history,
                         kanji="閃光",
                         unit=" tok/s",
                         min_val=0.0,
-                        max_val=250000.0,
-                        warn_above=215000.0,
+                        max_val=None,
                         fill=False,
                         role="secondary",
-                        actions=[burst_spark_act],
+                        actions=[refresh_spark_act],
                     ),
                     col_span=6,
                     min_height=8,
@@ -526,19 +579,20 @@ def build_code_puppy_dashboard_app(
                 TileSpec(
                     "sp_table",
                     DataTableTile(
-                        "2x DGX SPARK DOJO (128GB · 4TB EACH)",
+                        "LIVE SPARK & CLUSTER NODES",
                         [
-                            TableColumn("name", "SPARK", width=13, flex=1),
-                            TableColumn("tp_role", "BLADE", width=13),
-                            TableColumn("status", "STATE", width=9, is_status=True),
-                            TableColumn("ram_fmt", "RAM(128G)", width=10, align="right"),
-                            TableColumn("disk_fmt", "DISK(4TB)", width=9, align="right"),
+                            TableColumn("name", "NODE", width=14),  # short: leaves room for PREFILL and TEMP
+                            TableColumn("model_id", "MODEL", width=18, flex=1),
+                            TableColumn("status", "STATE", width=10, formatter=tensor_feed.state_cell),
+                            TableColumn("decode_fmt", "DECODE", width=10, align="right"),
+                            TableColumn("prefill_fmt", "PREFILL", width=10, align="right"),
+                            TableColumn("temp_fmt", "TEMP", width=6, align="right"),
                         ],
                         _spark_rows,
                         kanji="双璧",
-                        row_rule=SeverityRule(warn_if="ram_gb > 116", error_if="ram_gb > 124"),
-                        on_select=lambda r, c: c.pager(f"DGX Spark · {r['name']}", json.dumps(r, indent=2), allow_json_toggle=True),
-                        actions=[toggle_spark_act, reclaim_spark_act, burst_spark_act],
+                        row_rule=SeverityRule(warn_if="vram_pressure >= 0.85 or status == 'warning'", error_if="status == 'error'"),
+                        on_select=lambda r, c: c.pager(f"Spark Node · {r['name']}", json.dumps(r, indent=2), allow_json_toggle=True),
+                        actions=[refresh_spark_act, temp_unit_act, reclaim_spark_act],
                     ),
                     col_span=7,
                     min_height=7,
@@ -547,7 +601,7 @@ def build_code_puppy_dashboard_app(
                 ),
                 TileSpec(
                     "sp_gauges",
-                    GaugeTile("256GB RAM & 8TB VAULT", _spark_gauges, kanji="容量", actions=[burst_spark_act]),
+                    GaugeTile("CLUSTER TELEMETRY METERS", _spark_gauges, kanji="容量", actions=[refresh_spark_act, temp_unit_act, reclaim_spark_act]),
                     col_span=5,
                     min_height=7,
                     max_height=8,
@@ -558,19 +612,27 @@ def build_code_puppy_dashboard_app(
 
         return DashboardSpec(views=[overview, mesh_view, spark_view], global_actions=[hub_act])
 
+    if view_index:
+        from tanukura_tui.dashboard import DashboardCursorState
+
+        app._dashboard_states["command_center"] = DashboardCursorState(
+            view_index=max(0, min(2, int(view_index)))
+        )
+
     return app, tracker
 
 
 def render_code_puppy_dashboard_snapshot(
     *,
     puppy_home: Path | None = None,
+    bento_home: Path | None = None,
     cols: int = 140,
     rows: int = 34,
     plain: bool = False,
     view_index: int = 0,
 ) -> str:
     """Render a one-shot Command Center Dashboard snapshot (for `/t dash --once` or CLI)."""
-    app, _tracker = build_code_puppy_dashboard_app(puppy_home=puppy_home)
+    app, _tracker = build_code_puppy_dashboard_app(puppy_home=puppy_home, bento_home=bento_home)
     lines = app.render_snapshot("command_center", cols=cols, rows=rows, plain=plain, view_index=view_index)
     return "\n".join(lines)
 
@@ -578,12 +640,19 @@ def render_code_puppy_dashboard_snapshot(
 def run_code_puppy_dashboard(
     *,
     puppy_home: Path | None = None,
+    bento_home: Path | None = None,
     use_terminal_session: bool = False,
     reload_agent: bool = False,
     open_browser: bool = True,
+    view_index: int = 0,
 ) -> bool:
     """Run the interactive Command Center Dashboard in-place; returns `True` if loadout changed."""
-    app, tracker = build_code_puppy_dashboard_app(puppy_home=puppy_home, open_browser=open_browser)
+    app, tracker = build_code_puppy_dashboard_app(
+        puppy_home=puppy_home,
+        bento_home=bento_home,
+        open_browser=open_browser,
+        view_index=view_index,
+    )
     app.run(use_terminal_session=use_terminal_session)
     changed = bool(tracker.get("loadout_changed"))
     if changed and reload_agent and puppy_home is None:

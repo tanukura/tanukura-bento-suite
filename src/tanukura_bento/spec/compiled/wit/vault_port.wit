@@ -1,0 +1,73 @@
+package tanukura:vault-port@0.1.0;
+
+interface vault-port-types {
+  variant request-value {
+    vault-verify-weight-request(vault-verify-weight-request),
+    vault-map-zero-copy-request(vault-map-zero-copy-request),
+    vault-resolve-artifact-request(vault-resolve-artifact-request),
+    vault-list-models-request(vault-list-models-request),
+  }
+
+  variant response-value {
+    vault-verify-weight-response(vault-verify-weight-response),
+    vault-map-zero-copy-response(vault-map-zero-copy-response),
+    vault-resolve-artifact-response(vault-resolve-artifact-response),
+    vault-list-models-response(vault-list-models-response),
+  }
+
+  record vault-port {
+    operation: string,
+    request: request-value,
+    response: option<response-value>,
+    contract-id: option<string>,
+    timeout-ms: option<s64>,
+    idempotent: option<bool>,
+    receipt-type: option<string>,
+  }
+
+  record vault-list-models-request {
+    filter-prefix: option<string>,
+  }
+
+  record vault-list-models-response {
+    models: option<list<string>>,
+  }
+
+  record vault-map-zero-copy-request {
+    artifact-uri: string,
+    target-dir: string,
+    link-mode: option<string>,
+  }
+
+  record vault-map-zero-copy-response {
+    mount-path: string,
+    link-type: string,
+    bytes-saved: option<s64>,
+  }
+
+  record vault-resolve-artifact-request {
+    model-id: string,
+    quantization: option<string>,
+  }
+
+  record vault-resolve-artifact-response {
+    artifact-uri: string,
+    sha256: string,
+    format: string,
+    size-bytes: s64,
+  }
+
+  record vault-verify-weight-request {
+    artifact-uri: string,
+    expected-sha256: string,
+    target-runtime: string,
+  }
+
+  record vault-verify-weight-response {
+    vault-id: string,
+    verified-sha256: string,
+    format: string,
+    mount-path: string,
+    link-type: string,
+  }
+}

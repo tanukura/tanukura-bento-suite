@@ -1,0 +1,117 @@
+syntax = "proto3";
+
+package cartridge_manifest;
+
+message CartridgeManifest {
+  optional string apiVersion = 1;
+  optional string kind = 2;
+  CartridgeMetadata metadata = 3;
+  optional CartridgeRuntime runtime = 4;
+  optional CartridgeCapabilities capabilities = 5;
+  optional CartridgeEvents events = 6;
+  optional CartridgePermissions permissions = 7;
+  optional CartridgeResilience resilience = 8;
+  optional CartridgeSupplyChain supply_chain = 9;
+  optional CartridgeLifecycle lifecycle = 10;
+  optional CartridgeUi ui = 11;
+}
+
+message CapabilityProvision {
+  string contract = 1;
+  repeated string operations = 2;
+}
+
+message CapabilityRequirement {
+  string contract = 1;
+  optional bool optional = 2;
+}
+
+message CartridgeCapabilities {
+  repeated CapabilityProvision provides = 1;
+  repeated CapabilityRequirement requires = 2;
+}
+
+message CartridgeEvents {
+  repeated string publishes = 1;
+  repeated string subscribes = 2;
+}
+
+message CartridgeLifecycle {
+  optional string status = 1;
+  optional string sunset_date = 2;
+  optional string eval_suite = 3;
+}
+
+message CartridgeMetadata {
+  string id = 1;
+  optional string name = 2;
+  optional string version = 3;
+  optional string tier = 4;
+  optional string owner = 5;
+  optional string license = 6;
+}
+
+message CartridgePermissions {
+  optional NetworkEgressPolicy network_egress = 1;
+  optional FilesystemPolicy filesystem = 2;
+  repeated SecretScope secrets = 3;
+  optional bool pii_access = 4;
+  optional TaintPolicy taint_policy = 5;
+  repeated string require_human_approval_for = 6;
+}
+
+message CartridgeResilience {
+  optional string fallback_adapter = 1;
+  optional CircuitBreakerConfig circuit_breaker = 2;
+}
+
+message CartridgeResources {
+  optional int64 max_memory_mb = 1;
+  optional int64 max_gpu_vram_mb = 2;
+  optional int64 startup_timeout_ms = 3;
+  optional int64 idle_ttl_seconds = 4;
+  optional int64 max_concurrent_requests = 5;
+  optional int64 max_queue_depth = 6;
+}
+
+message CartridgeRuntime {
+  optional string transport = 1;
+  repeated string entrypoint = 2;
+  optional string isolation = 3;
+  optional CartridgeResources resources = 4;
+}
+
+message CartridgeSupplyChain {
+  optional string sbom_path = 1;
+  optional string signature_path = 2;
+}
+
+message CartridgeUi {
+  optional string mount_path = 1;
+  optional string nav_label = 2;
+  repeated string slots = 3;
+}
+
+message CircuitBreakerConfig {
+  optional int64 max_errors_per_minute = 1;
+  optional double max_cost_usd_per_hour = 2;
+  optional int64 cooldown_seconds = 3;
+}
+
+message FilesystemPolicy {
+  repeated string read = 1;
+  repeated string write = 2;
+}
+
+message NetworkEgressPolicy {
+  optional string mode = 1;
+  repeated string domains = 2;
+}
+
+message SecretScope {
+  string scope = 1;
+}
+
+message TaintPolicy {
+  optional bool allow_egress_when_tainted = 1;
+}

@@ -1,0 +1,507 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "CapabilityProvision": {
+      "additionalProperties": false,
+      "description": "A Tier-1 capability provided by this Cartridge.",
+      "properties": {
+        "contract": {
+          "enum": [
+            "tanukura.vault.v1",
+            "tanukura.inference.v1",
+            "tanukura.sandbox.v1",
+            "tanukura.drift.v1",
+            "tanukura.policy.v1",
+            "tanukura.receipt.v1"
+          ],
+          "title": "Contract",
+          "type": "string"
+        },
+        "operations": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Operations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "contract"
+      ],
+      "title": "CapabilityProvision",
+      "type": "object"
+    },
+    "CapabilityRequirement": {
+      "additionalProperties": false,
+      "description": "A Tier-1 capability required (optionally or strictly) by this Cartridge.",
+      "properties": {
+        "contract": {
+          "enum": [
+            "tanukura.vault.v1",
+            "tanukura.inference.v1",
+            "tanukura.sandbox.v1",
+            "tanukura.drift.v1",
+            "tanukura.policy.v1",
+            "tanukura.receipt.v1"
+          ],
+          "title": "Contract",
+          "type": "string"
+        },
+        "optional": {
+          "default": false,
+          "title": "Optional",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "contract"
+      ],
+      "title": "CapabilityRequirement",
+      "type": "object"
+    },
+    "CartridgeCapabilities": {
+      "additionalProperties": false,
+      "description": "Provided and required Tier-1 capability declarations.",
+      "properties": {
+        "provides": {
+          "items": {
+            "$ref": "#/$defs/CapabilityProvision"
+          },
+          "title": "Provides",
+          "type": "array"
+        },
+        "requires": {
+          "items": {
+            "$ref": "#/$defs/CapabilityRequirement"
+          },
+          "title": "Requires",
+          "type": "array"
+        }
+      },
+      "title": "CartridgeCapabilities",
+      "type": "object"
+    },
+    "CartridgeEvents": {
+      "additionalProperties": false,
+      "description": "Event topics published and subscribed by a Cartridge.",
+      "properties": {
+        "publishes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Publishes",
+          "type": "array"
+        },
+        "subscribes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Subscribes",
+          "type": "array"
+        }
+      },
+      "title": "CartridgeEvents",
+      "type": "object"
+    },
+    "CartridgeLifecycle": {
+      "additionalProperties": false,
+      "description": "Lifecycle status and mandatory sunset bounds for experimental/quarantined cartridges.",
+      "properties": {
+        "status": {
+          "default": "active",
+          "enum": [
+            "quarantined_draft",
+            "experimental",
+            "certified",
+            "active",
+            "deprecated"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "sunset_date": {
+          "default": "",
+          "title": "Sunset Date",
+          "type": "string"
+        },
+        "eval_suite": {
+          "default": "evals/golden.yaml",
+          "title": "Eval Suite",
+          "type": "string"
+        }
+      },
+      "title": "CartridgeLifecycle",
+      "type": "object"
+    },
+    "CartridgeMetadata": {
+      "additionalProperties": false,
+      "description": "Metadata header for `cartridge.yaml`.",
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "default": "0.1.0",
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        },
+        "tier": {
+          "default": "tier3_product",
+          "enum": [
+            "tier1_kernel",
+            "tier2_capability",
+            "tier3_product"
+          ],
+          "title": "Tier",
+          "type": "string"
+        },
+        "owner": {
+          "default": "platform-eng",
+          "title": "Owner",
+          "type": "string"
+        },
+        "license": {
+          "default": "Apache-2.0",
+          "minLength": 1,
+          "title": "License",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "CartridgeMetadata",
+      "type": "object"
+    },
+    "CartridgePermissions": {
+      "additionalProperties": false,
+      "description": "Host-enforced PolicyPort permissions declared in `cartridge.yaml`.",
+      "properties": {
+        "network_egress": {
+          "$ref": "#/$defs/NetworkEgressPolicy"
+        },
+        "filesystem": {
+          "$ref": "#/$defs/FilesystemPolicy"
+        },
+        "secrets": {
+          "items": {
+            "$ref": "#/$defs/SecretScope"
+          },
+          "title": "Secrets",
+          "type": "array"
+        },
+        "pii_access": {
+          "default": false,
+          "title": "Pii Access",
+          "type": "boolean"
+        },
+        "taint_policy": {
+          "$ref": "#/$defs/TaintPolicy"
+        },
+        "require_human_approval_for": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Require Human Approval For",
+          "type": "array"
+        }
+      },
+      "title": "CartridgePermissions",
+      "type": "object"
+    },
+    "CartridgeResilience": {
+      "additionalProperties": false,
+      "properties": {
+        "fallback_adapter": {
+          "default": "none",
+          "title": "Fallback Adapter",
+          "type": "string"
+        },
+        "circuit_breaker": {
+          "$ref": "#/$defs/CircuitBreakerConfig"
+        }
+      },
+      "title": "CartridgeResilience",
+      "type": "object"
+    },
+    "CartridgeResources": {
+      "additionalProperties": false,
+      "description": "Resource and concurrency limits for a supervised Cartridge worker.",
+      "properties": {
+        "max_memory_mb": {
+          "default": 1024,
+          "minimum": 1,
+          "title": "Max Memory Mb",
+          "type": "integer"
+        },
+        "max_gpu_vram_mb": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Max Gpu Vram Mb",
+          "type": "integer"
+        },
+        "startup_timeout_ms": {
+          "default": 5000,
+          "minimum": 1,
+          "title": "Startup Timeout Ms",
+          "type": "integer"
+        },
+        "idle_ttl_seconds": {
+          "default": 300,
+          "minimum": 0,
+          "title": "Idle Ttl Seconds",
+          "type": "integer"
+        },
+        "max_concurrent_requests": {
+          "default": 4,
+          "minimum": 1,
+          "title": "Max Concurrent Requests",
+          "type": "integer"
+        },
+        "max_queue_depth": {
+          "default": 32,
+          "minimum": 1,
+          "title": "Max Queue Depth",
+          "type": "integer"
+        }
+      },
+      "title": "CartridgeResources",
+      "type": "object"
+    },
+    "CartridgeRuntime": {
+      "additionalProperties": false,
+      "description": "Execution transport and isolation configuration for a Cartridge.",
+      "properties": {
+        "transport": {
+          "default": "stdio",
+          "enum": [
+            "stdio",
+            "uds",
+            "named_pipe",
+            "grpc_mtls",
+            "http_loopback",
+            "tanukura-wire/v1"
+          ],
+          "title": "Transport",
+          "type": "string"
+        },
+        "entrypoint": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Entrypoint",
+          "type": "array"
+        },
+        "isolation": {
+          "default": "process",
+          "enum": [
+            "process",
+            "container",
+            "microvm",
+            "wasm_component"
+          ],
+          "title": "Isolation",
+          "type": "string"
+        },
+        "resources": {
+          "$ref": "#/$defs/CartridgeResources"
+        }
+      },
+      "title": "CartridgeRuntime",
+      "type": "object"
+    },
+    "CartridgeSupplyChain": {
+      "additionalProperties": false,
+      "properties": {
+        "sbom_path": {
+          "default": "sbom.cdx.json",
+          "title": "Sbom Path",
+          "type": "string"
+        },
+        "signature_path": {
+          "default": "cartridge.sig",
+          "title": "Signature Path",
+          "type": "string"
+        }
+      },
+      "title": "CartridgeSupplyChain",
+      "type": "object"
+    },
+    "CartridgeUI": {
+      "additionalProperties": false,
+      "properties": {
+        "mount_path": {
+          "default": "",
+          "title": "Mount Path",
+          "type": "string"
+        },
+        "nav_label": {
+          "default": "",
+          "title": "Nav Label",
+          "type": "string"
+        },
+        "slots": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Slots",
+          "type": "array"
+        }
+      },
+      "title": "CartridgeUI",
+      "type": "object"
+    },
+    "CircuitBreakerConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "max_errors_per_minute": {
+          "default": 10,
+          "minimum": 1,
+          "title": "Max Errors Per Minute",
+          "type": "integer"
+        },
+        "max_cost_usd_per_hour": {
+          "default": 5.0,
+          "minimum": 0.0,
+          "title": "Max Cost Usd Per Hour",
+          "type": "number"
+        },
+        "cooldown_seconds": {
+          "default": 60,
+          "minimum": 1,
+          "title": "Cooldown Seconds",
+          "type": "integer"
+        }
+      },
+      "title": "CircuitBreakerConfig",
+      "type": "object"
+    },
+    "FilesystemPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "read": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Read",
+          "type": "array"
+        },
+        "write": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Write",
+          "type": "array"
+        }
+      },
+      "title": "FilesystemPolicy",
+      "type": "object"
+    },
+    "NetworkEgressPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "default": "deny_all",
+          "enum": [
+            "deny_all",
+            "allowlist"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "domains": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Domains",
+          "type": "array"
+        }
+      },
+      "title": "NetworkEgressPolicy",
+      "type": "object"
+    },
+    "SecretScope": {
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "minLength": 1,
+          "title": "Scope",
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope"
+      ],
+      "title": "SecretScope",
+      "type": "object"
+    },
+    "TaintPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_egress_when_tainted": {
+          "default": false,
+          "title": "Allow Egress When Tainted",
+          "type": "boolean"
+        }
+      },
+      "title": "TaintPolicy",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Canonical `cartridge.yaml` specification adhering strictly to the 6 Tier-1 Capabilities.",
+  "properties": {
+    "apiVersion": {
+      "const": "tanukura.dev/v1",
+      "default": "tanukura.dev/v1",
+      "title": "Apiversion",
+      "type": "string"
+    },
+    "kind": {
+      "const": "Cartridge",
+      "default": "Cartridge",
+      "title": "Kind",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/CartridgeMetadata"
+    },
+    "runtime": {
+      "$ref": "#/$defs/CartridgeRuntime"
+    },
+    "capabilities": {
+      "$ref": "#/$defs/CartridgeCapabilities"
+    },
+    "events": {
+      "$ref": "#/$defs/CartridgeEvents"
+    },
+    "permissions": {
+      "$ref": "#/$defs/CartridgePermissions"
+    },
+    "resilience": {
+      "$ref": "#/$defs/CartridgeResilience"
+    },
+    "supply_chain": {
+      "$ref": "#/$defs/CartridgeSupplyChain"
+    },
+    "lifecycle": {
+      "$ref": "#/$defs/CartridgeLifecycle"
+    },
+    "ui": {
+      "$ref": "#/$defs/CartridgeUI"
+    }
+  },
+  "required": [
+    "metadata"
+  ],
+  "title": "CartridgeManifest",
+  "type": "object"
+}

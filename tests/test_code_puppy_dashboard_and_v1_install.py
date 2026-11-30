@@ -39,13 +39,43 @@ def test_code_puppy_command_center_snapshot_and_interactive_toggle(tmp_path: Pat
     assert "BENTO LOCALHOST MESH" in snap_v2
     assert "AI CODING HARNESS INSTALLATIONS" in snap_v2
 
-    snap_v3 = handle_tanukura_command(["dash", "spark", "--plain"], puppy_home=puppy_home)
-    assert "Samuri-Ronin-v1.0" in snap_v3
-    assert "dgx-spark-01" in snap_v3
-    assert "dgx-spark-02" in snap_v3
-    assert "dgx-spark-03" not in snap_v3
-    assert "250k" in snap_v3
-    assert "1200" in snap_v3
+    bento_empty = tmp_path / "bento_empty"
+    snap_v3 = render_code_puppy_dashboard_snapshot(
+        puppy_home=puppy_home,
+        bento_home=bento_empty,
+        plain=True,
+        view_index=2,
+    )
+    assert "SPARK" in snap_v3.upper()
+    assert "Samuri-Ronin" not in snap_v3
+    assert "dgx-spark-01" not in snap_v3
+    assert "(no samples yet)" in snap_v3
+
+    from tanukura_bento.bus import BentoEventBus
+    from tanukura_bento.telemetry import record_spark_telemetry
+
+    bento_live = tmp_path / "bento_live"
+    record_spark_telemetry(
+        bento_home=bento_live,
+        node_name="spark-node-01",
+        model_id="qwen-live-32b",
+        decode_tok_s=1337.5,
+        prefill_tok_s=42100.0,
+    )
+    BentoEventBus(db_path=bento_live / "events.db").publish(
+        "benchmark.recorded",
+        source_app="spark-bench",
+        payload={"node_id": "spark-node-02", "model": "codestral-live", "decode_tps": 80.17, "prefill_tps": 1420.5},
+    )
+    snap_v3_live = render_code_puppy_dashboard_snapshot(
+        puppy_home=puppy_home,
+        bento_home=bento_live,
+        plain=True,
+        view_index=2,
+    )
+    assert "spark-node-01" in snap_v3_live
+    assert "1,337.5" in snap_v3_live
+    assert "80.17" in snap_v3_live
 
     # 2. Interactive session: Tab from `tok_chart` -> `cartridges`, press Space to toggle Chroma Canon, switch to View 2, exit
     buf = io.StringIO()
@@ -95,24 +125,36 @@ def test_code_puppy_1_0_xdg_pup_detection_and_zero_inert_hooks(
     assert Path(shims["dash_cmd_shim"]).exists()
 
     cp_home = tmp_path / "cp_user"
-    inst = install_into_harnesses(["code-puppy"], bento_home=bento_home, puppy_home=cp_home, sync_uc=False)
+    inst = install_into_harnesses(
+        ["code-puppy"],
+        bento_home=bento_home,
+        puppy_home=cp_home,
+        sync_uc=False,
+        target_version="1.0",
+    )
     assert inst["ok"] is True
-    reg_py = cp_home / "plugins" / "tanukura" / "register_callbacks.py"
-    reg_src = reg_py.read_text(encoding="utf-8")
-    assert "_TANUKURA_TUI_SRC" in reg_src
-    assert "_resolve_tui_src" in reg_src
+    init_py = cp_home / "plugins" / "tanukura" / "__init__.py"
+    init_src = init_py.read_text(encoding="utf-8")
+    assert not (cp_home / "plugins" / "tanukura" / "register_callbacks.py").exists()
+    assert "_TANUKURA_TUI_SRC" in init_src
+    assert "_resolve_tui_src" in init_src
+    assert "TanukuraBentoPlugin" in init_src
+    assert "class TanukuraPlugin(TanukuraBentoPlugin):" in init_src
 
-    # 4. Project-scope install (`<repo>/.code_puppy/plugins/tanukura`) leaves zero `.pyc` files
+    # 4. Project-scope install (`<repo>/.code_puppy/plugins/tanukura`) leaves zero `.pyc` files and approves SHA-256
     repo_dir = tmp_path / "sample_repo"
     repo_dir.mkdir()
     proj_res = cp_plugin.install_into_code_puppy(
         puppy_home=cp_home,
         project_root=repo_dir,
         sync_uc=False,
+        target_version="1.0",
     )
     proj_plugin_dir = repo_dir / ".code_puppy" / "plugins" / "tanukura"
     assert proj_res["scope"] == "project"
-    assert (proj_plugin_dir / "register_callbacks.py").is_file()
+    assert proj_res["project_trusted"] is True
+    assert (proj_plugin_dir / "__init__.py").is_file()
+    assert not (proj_plugin_dir / "register_callbacks.py").exists()
     assert list(proj_plugin_dir.rglob("*.pyc")) == []
 
     # 5. Simulate Code Puppy 1.0 (`code_puppy.callbacks` present, NO `code_puppy.command_line.command_registry`)

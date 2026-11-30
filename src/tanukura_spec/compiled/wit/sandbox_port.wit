@@ -1,0 +1,82 @@
+package tanukura:sandbox-port@0.1.0;
+
+interface sandbox-port-types {
+  variant request-value {
+    sandbox-verify-patch-request(sandbox-verify-patch-request),
+    sandbox-run-tests-request(sandbox-run-tests-request),
+    sandbox-exec-isolated-request(sandbox-exec-isolated-request),
+    sandbox-reclaim-vm-memory-request(sandbox-reclaim-vm-memory-request),
+  }
+
+  variant response-value {
+    sandbox-verify-patch-response(sandbox-verify-patch-response),
+    sandbox-run-tests-response(sandbox-run-tests-response),
+    sandbox-exec-isolated-response(sandbox-exec-isolated-response),
+    sandbox-reclaim-vm-memory-response(sandbox-reclaim-vm-memory-response),
+  }
+
+  record sandbox-port {
+    operation: string,
+    request: request-value,
+    response: option<response-value>,
+    contract-id: option<string>,
+    timeout-ms: option<s64>,
+    idempotent: option<bool>,
+    receipt-type: option<string>,
+  }
+
+  record sandbox-exec-isolated-request {
+    command: list<string>,
+    sandbox-profile: option<string>,
+    network-egress: option<string>,
+    env-allowlist: option<list<string>>,
+  }
+
+  record sandbox-exec-isolated-response {
+    exit-code: s64,
+    stdout-sha256: string,
+    stderr-sha256: string,
+    duration-ms: s64,
+  }
+
+  record sandbox-reclaim-vm-memory-request {
+    reason: option<string>,
+    target-mb: option<s64>,
+  }
+
+  record sandbox-reclaim-vm-memory-response {
+    reclaimed-ram-mb: s64,
+    stopped-vms: option<list<string>>,
+  }
+
+  record sandbox-run-tests-request {
+    workspace-path: string,
+    test-command: list<string>,
+    sandbox-profile: option<string>,
+    timeout-ms: option<s64>,
+  }
+
+  record sandbox-run-tests-response {
+    exit-code: s64,
+    passed: s64,
+    failed: s64,
+    stdout-sha256: string,
+    duration-ms: s64,
+  }
+
+  record sandbox-verify-patch-request {
+    sandbox-profile: string,
+    workspace-sha256: string,
+    command: list<string>,
+    network-egress: option<string>,
+    env-allowlist: option<list<string>>,
+  }
+
+  record sandbox-verify-patch-response {
+    exit-code: s64,
+    stdout-sha256: string,
+    stderr-sha256: string,
+    duration-ms: s64,
+    reclaimed-ram-mb: option<s64>,
+  }
+}

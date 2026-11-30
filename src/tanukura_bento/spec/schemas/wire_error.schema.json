@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "BentoErrorCode": {
+      "description": "Canonical Bento JSON-RPC error codes.",
+      "enum": [
+        -32001,
+        -32002,
+        -32008,
+        -32010,
+        -32011,
+        -32012,
+        -32015,
+        -32020,
+        -32024,
+        -32025,
+        -32030,
+        -32040,
+        -32090,
+        -32091
+      ],
+      "title": "BentoErrorCode",
+      "type": "integer"
+    },
+    "WireErrorData": {
+      "additionalProperties": false,
+      "description": "Structured `error.data` payload on tanukura-wire/v1 JSON-RPC errors.",
+      "properties": {
+        "error_code": {
+          "minLength": 1,
+          "title": "Error Code",
+          "type": "string"
+        },
+        "retryable": {
+          "title": "Retryable",
+          "type": "boolean"
+        },
+        "retry_after_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retry After Ms"
+        },
+        "http_status": {
+          "anyOf": [
+            {
+              "maximum": 599,
+              "minimum": 100,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Http Status"
+        },
+        "policy_decision": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Policy Decision"
+        }
+      },
+      "required": [
+        "error_code",
+        "retryable"
+      ],
+      "title": "WireErrorData",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Canonical JSON-RPC 2.0 error object constrained to the 14 Bento error codes.",
+  "properties": {
+    "code": {
+      "$ref": "#/$defs/BentoErrorCode"
+    },
+    "message": {
+      "minLength": 1,
+      "title": "Message",
+      "type": "string"
+    },
+    "data": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WireErrorData"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "code",
+    "message"
+  ],
+  "title": "BentoRpcError",
+  "type": "object"
+}

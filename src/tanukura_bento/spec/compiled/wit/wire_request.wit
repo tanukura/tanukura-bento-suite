@@ -1,0 +1,25 @@
+package tanukura:wire-request@0.1.0;
+
+interface wire-request-types {
+  record wire-request {
+    jsonrpc: option<string>,
+    id: string,
+    method: string,
+    params: option<string>,
+    bento: bento-context-metadata,
+  }
+
+  record bento-context-metadata {
+    wire-version: option<string>,
+    tenant-id: option<string>,
+    workspace-id: option<string>,
+    workflow-run-id: option<string>,
+    parent-receipt-id: option<string>,
+    traceparent: option<string>,
+    deadline-epoch-ms: option<s64>,
+    idempotency-key: option<string>,
+    taint-level: option<string>,
+    capability-token: option<string>,
+    %stream: option<bool>,
+  }
+}
