@@ -102,7 +102,7 @@ def test_rows_put_the_group_first_then_its_members_then_the_local_gpu() -> None:
     assert [r["id"] for r in rows] == ["node-tp2", "node-a", "node-b", "local-gpu"]
     assert rows[0]["model_id"] == "DeepSeek-V4.1-Flash-1017" and rows[0]["health"] == "ok"
     assert rows[0]["temp_fmt"] == "61°C"  # the group shows its hottest member
-    assert rows[1]["model_id"] == "↳ rank 0" and rows[1]["temp_fmt"] == "61°C"
+    assert rows[1]["model_id"] == "↳ r0" and rows[1]["temp_fmt"] == "61°C"
     assert rows[3]["health"] == "error" and rows[3]["temp_fmt"] == "40°C"  # the local GPU's temp from nvidia-smi
     assert tensor_feed.node_rows(SNAP, "F")[2]["temp_fmt"] == "136°F"
 
@@ -114,9 +114,10 @@ def test_meters_group_temps_and_vram_per_device() -> None:
     assert labels["Active Nodes"][2:4] == (2.0, 2.0) and labels["Latest Decode"][2] == 77.7
     temps = [m[1] for m in ms if m[0] == "Temps"]
     assert temps == ["gb10-alpha", "gb10-beta", "workstation"]  # no TP-pair row: it is not a device
-    assert labels["gb10-alpha"][2] == 61.0 and labels["gb10-alpha"][4] == "°C"
+    temp = {m[1]: m for m in ms if m[0] == "Temps"}  # Temps and VRAM rows share a device's name
+    assert temp["gb10-alpha"][2] == 61.0 and temp["gb10-alpha"][4] == "°C"
     vram = {m[1]: m[2:4] for m in ms if m[0] == "VRAM"}
-    assert vram == {"gb10-alpha VRAM": (100.0, 120.0), "gb10-beta VRAM": (100.0, 120.0), "workstation VRAM": (2.5, 16.0)}
+    assert vram == {"gb10-alpha": (100.0, 120.0), "gb10-beta": (100.0, 120.0), "workstation": (2.5, 16.0)}
     assert not any("Pressure" in m[1] for m in ms)
 
 
@@ -130,7 +131,7 @@ def test_the_meters_tile_spaces_its_bars_under_group_headings() -> None:
     a, b = next(i for i, t in enumerate(text) if t.startswith("gb10-alpha ")), next(i for i, t in enumerate(text) if t.startswith("gb10-beta "))
     assert b - a == 2 and text[a + 1] == ""  # a blank row between bars
     short = [ANSI.sub("", ln) for ln in panel._gauges.render_tile(70, 10, focused=False, zoomed=False, sources={})]
-    assert sum("VRAM" in t for t in short) == 3 and not any("Temps" in t for t in short)  # 8 rows for 8 bars: gaps and headings go
+    assert sum(" GB" in t for t in short) == 3 and not any("Temps" in t for t in short)  # 8 rows for 8 bars: gaps and headings go
 
 
 def test_the_log_lines_up_time_level_tag_and_details_in_columns() -> None:
@@ -335,7 +336,7 @@ def test_a_short_drawer_packs_the_meters_instead_of_dropping_a_tile() -> None:
     panel = TensorPanel(TensorFeed("http://x/status", fetch=lambda u, t: SNAP), unit="C", save_unit=lambda u: None, clock=lambda: 0.0)
     tall, short = _plain(panel.render(66, 64)), _plain(panel.render(66, 44))
     assert "Temps" in tall and "VRAM" in tall.split("Temps", 1)[1]
-    assert "Temps" not in short and "workstation VRAM" in short and "ROUTE" in short
+    assert "Temps" not in short and "2.5/16 GB" in short and "workstation" in short and "ROUTE" in short
 
 
 def test_every_status_row_has_a_time_in_column_1() -> None:
@@ -355,5 +356,12 @@ def test_a_snapshot_from_an_older_monitor_reads_the_same() -> None:
 def test_a_66_column_drawer_keeps_the_temp_column_whole() -> None:
     panel = TensorPanel(TensorFeed("http://x/status", fetch=lambda u, t: SNAP), unit="F", save_unit=lambda u: None, clock=lambda: 0.0)
     text = _plain(panel.render(66, 64))
-    for want in ("TEMP", "142°F", "136°F", "104°F", "gb10-alpha", "workstation"):
+    for want in ("TEMP", "142°F", "136°F", "104°F", "gb10-alpha", "workstation", "↳ r0"):
         assert want in text, want
+
+
+def test_a_long_hostname_is_shown_whole_at_66_columns() -> None:
+    long = {**SNAP, "targets": {**SNAP["targets"], "node-a": {**SNAP["targets"]["node-a"], "label": "gb10-rack2-node7"}}}
+    panel = TensorPanel(TensorFeed("http://x/status", fetch=lambda u, t: long), unit="C", save_unit=lambda u: None, clock=lambda: 0.0)
+    text = _plain(panel.render(66, 64))
+    assert "gb10-rack2-node7" in text and "61°C" in text

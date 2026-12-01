@@ -54,8 +54,8 @@ class TensorPanel:
         self._save_unit = save_unit or tensor_feed.save_temp_unit
         self._table = DataTableTile(
             "LIVE CLUSTER NODES",
-            [TableColumn("name", "NODE", width=9), TableColumn("status", "STATE", width=11, formatter=tensor_feed.state_cell),
-             TableColumn("model_id", "MODEL", width=10, flex=1), TableColumn("decode_fmt", "DEC", width=6, align="right"),
+            [TableColumn("name", "NODE", width=9), TableColumn("status", "STATE", width=9, formatter=tensor_feed.state_cell),
+             TableColumn("model_id", "MODEL", width=6, flex=1), TableColumn("decode_fmt", "DEC", width=5, align="right"),
              TableColumn("prefill_fmt", "PRE", width=6, align="right"), TableColumn("temp_fmt", "TEMP", width=5, align="right")],
             self._rows, kanji="双璧")
         self._gauges = GaugeTile("CLUSTER TELEMETRY METERS", self._meters, kanji="容量", row_gap=1)
@@ -123,6 +123,13 @@ class TensorPanel:
         out.append((GridItemSpec("status", col_span=12, min_height=n_s, max_height=n_s, flex_height=0), self._log))
         return out
 
+    def _fit_node_column(self, tile_w: int) -> None:
+        cols = self._table.columns
+        fixed = sum(c.width for c in cols[1:] if not c.flex) + sum(c.width for c in cols[1:] if c.flex)
+        room = tile_w - 2 - 2 - 2 * (len(cols) - 1) - 1 - fixed  # borders, pointer, gaps, slack
+        longest = max([9] + [len(r["name"]) for r in self._rows()])
+        self._table.columns = (replace(cols[0], width=max(9, min(longest, 18, room))),) + tuple(cols[1:])
+
     def render(self, width: int, height: int, origin: tuple[int, int] | None = None) -> list[str]:
         """`height` rows of tiles with the wave in every gap; never raises into the prompt.
 
@@ -132,10 +139,9 @@ class TensorPanel:
             return []
         self.feed.poll()
         self._table.title = f"LIVE CLUSTER NODES · °{self.unit} (alt+c)"
-        # NODE fits the longest discovered hostname (9..18); MODEL is the flex column that gives
-        # way, so a narrow drawer never clips TEMP on the right.
-        fit = min(18, max([9] + [len(r["name"]) for r in self._rows()]))
-        self._table.columns = (replace(self._table.columns[0], width=fit),) + tuple(self._table.columns[1:])
+        # NODE fits the longest discovered hostname (9..18) as far as the width allows; MODEL is
+        # the flex column that gives way, so a narrow drawer never clips TEMP on the right.
+        self._fit_node_column(width - 2 * (2 if width >= 44 else 1))
         pad = 2 if width >= 44 else 1  # Ma: a wave channel down both sides, as in the dashboard
         inner = max(20, width - 2 * pad)
         pairs = self.tiles()

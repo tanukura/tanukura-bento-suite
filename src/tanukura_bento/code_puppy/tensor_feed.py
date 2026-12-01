@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import time
 import urllib.request
 from collections.abc import Callable
@@ -160,7 +161,7 @@ def node_rows(snap: dict | None, unit: str = "C") -> list[dict[str, Any]]:
         dep = e.get("deployment") or {}
         model = dep.get("served_name") or ",".join(e.get("models") or []) or ("—" if e.get("kind") != "lmstudio" else "none")
         if " rank " in e.get("role", ""):
-            model = f"↳ {e['role'].split(' ', 1)[1]}"
+            model = "↳ r" + e["role"].rsplit(" ", 1)[-1]  # "↳ r0": a TP rank, short enough for 66 columns
         dot = e.get("dot", "grey")
         rows.append({
             "id": name, "name": e.get("label") or name, "device": e.get("device") or "",
@@ -201,8 +202,8 @@ def meters(snap: dict | None, unit: str = "C") -> list[tuple[str, str, float, fl
     """(group, label, value, max, unit, warn, crit) rows, grouped Cluster · Temps · VRAM.
 
     Temps are per device (a TP pair is not a device, so it has none here; the table shows its
-    hottest member). VRAM is per device too: a Spark's unified memory as `<node> VRAM`, the
-    local card as `local GPU VRAM`.
+    hottest member). VRAM is per device too, under the device's discovered name (the group heading says
+    VRAM): a GB10's unified memory, and the local card under this machine's hostname.
     """
     snap = normalize(snap)
     if not snap:
@@ -224,10 +225,10 @@ def meters(snap: dict | None, unit: str = "C") -> list[tuple[str, str, float, fl
         r = (e.get("node") or {}).get("reading") or {}
         if e.get("kind") == "node" and r.get("mem_total_gb") and r.get("mem_avail_gb") is not None:
             used = max(0.0, r["mem_total_gb"] - r["mem_avail_gb"])
-            out.append(("VRAM", f"{e.get('label') or name} VRAM", round(used, 1), round(r["mem_total_gb"], 1), " GB", 0.9, 0.97))
+            out.append(("VRAM", e.get("label") or name, round(used, 1), round(r["mem_total_gb"], 1), " GB", 0.9, 0.97))
     sp = snap.get("local") or {}
     if sp.get("vram_total_gb"):
-        out.append(("VRAM", f"{local_name(snap)} VRAM", round(sp.get("vram_used_gb") or 0.0, 1), round(sp["vram_total_gb"], 1), " GB", 0.8, 0.92))
+        out.append(("VRAM", local_name(snap), round(sp.get("vram_used_gb") or 0.0, 1), round(sp["vram_total_gb"], 1), " GB", 0.8, 0.92))
     return out
 
 
@@ -268,7 +269,7 @@ def status_lines(snap: dict | None, error: str = "") -> list[dict[str, str]]:
                 + (f" · MTP accept {mtp:.0%}" if mtp is not None else "")})
     rt = snap.get("router") or {}
     out.append({"timestamp": at(None), "level": "INFO", "source": "router",
-                "message": f"threshold {rt.get('threshold_tokens', '?'):,} tok ({rt.get('source', '?')})"
+                "message": f"threshold {rt.get('threshold_tokens', '?'):,} tok ({Path(str(rt.get('source', '?'))).name})"
                 if isinstance(rt.get("threshold_tokens"), int) else "threshold ?"})
     for ev in (snap.get("events") or [])[-4:]:
         lvl = {"green": "OK", "red": "ERROR", "yellow": "WARN"}.get(ev.get("to"), "INFO")
