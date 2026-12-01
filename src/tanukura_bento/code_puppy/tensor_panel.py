@@ -9,6 +9,9 @@ laid out by `solve_bento_grid`, composited by `composite_tile_canvas`, and the g
 filled with `apply_canvas_circle_pattern`, the same Seigaiha wave the dashboard paints.
 
 Data comes from `TensorFeed` (GET /status, throttled). `alt+c` flips °C/°F (persisted).
+`start_services()` (the drawer calls it once, when this section is first built) starts the
+add-on's two local services hidden, on a background thread, and holds this window's lease:
+the status service shuts them down two minutes after the last Code Puppy window closes.
 """
 
 from __future__ import annotations
@@ -43,7 +46,8 @@ TEMP_UNIT_CHORD = "alt-c"
 
 class TensorPanel:
     def __init__(self, feed: TensorFeed | None = None, *, unit: str | None = None,
-                 clock: Callable[[], float] = time.monotonic, save_unit: Callable[[str], None] | None = None):
+                 clock: Callable[[], float] = time.monotonic, save_unit: Callable[[str], None] | None = None,
+                 supervisor=None):
         # `clock` feeds tanukura-tui's ONE shared wave animator, which ChatFrame's canvas also
         # advances with time.monotonic. It must be the same clock: with time.time the animator
         # saw the clock jump between epoch and monotonic on every paint, and each jump counted
@@ -52,6 +56,7 @@ class TensorPanel:
         self.unit = unit or tensor_feed.load_temp_unit()
         self.clock = clock
         self._save_unit = save_unit or tensor_feed.save_temp_unit
+        self._supervisor = supervisor  # resolved on the first `start_services()`, never at import
         self._table = DataTableTile(
             "LIVE CLUSTER NODES",
             [TableColumn("name", "NODE", width=9), TableColumn("status", "STATE", width=9, formatter=tensor_feed.state_cell),
@@ -75,7 +80,27 @@ class TensorPanel:
                 for g, lbl, v, mx, u, w, c in tensor_feed.meters(self._snap(), self.unit)]
 
     def _status(self) -> list[dict]:
-        return tensor_feed.status_lines(self._snap(), self.feed.error)
+        return tensor_feed.status_lines(self._snap(), self.feed.error, self._supervisor_snapshot())
+
+    def _supervisor_snapshot(self) -> dict | None:
+        """The services' state while this window is holding their lease; nothing before that."""
+        return self._supervisor.snapshot() if self._supervisor is not None else None
+
+    def start_services(self) -> None:
+        """Start the add-on's two local services, hidden, once per window and off the UI thread.
+
+        Called when the drawer first builds this section. Instant: the ensure + lease happen
+        on the supervisor's background thread, so a paint never waits on a service. Nothing is
+        started when the status feed is off (tests) or the add-on is not installed — the
+        supervisor reports that as `off` and the drawer says how to start them by hand.
+        """
+        if not self.feed.enabled:
+            return
+        if self._supervisor is None:
+            from tanukura_tui import tensor_supervisor
+
+            self._supervisor = tensor_supervisor.supervisor()
+        self._supervisor.start()
 
     def _series_tiles(self, target: str) -> tuple[TimeSeriesTile, TimeSeriesTile]:
         if target not in self._series:

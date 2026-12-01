@@ -232,20 +232,44 @@ def meters(snap: dict | None, unit: str = "C") -> list[tuple[str, str, float, fl
     return out
 
 
-def status_lines(snap: dict | None, error: str = "") -> list[dict[str, str]]:
-    """Route, compile, guard, leases, cache, threshold and readiness events, as log entries."""
+def supervisor_lines(snapshot: dict | None) -> list[dict[str, str]]:
+    """The services row: yellow while they start, red with the log to read when they cannot.
+
+    `snapshot` is `tanukura_tui.tensor_supervisor.Supervisor.snapshot()` — state, detail, log.
+    Off (not installed, or autostart switched off in the config) adds no row: the monitor
+    offline line already says how to start the services by hand.
+    """
+    if not snapshot:
+        return []
+    state, detail = snapshot.get("state"), snapshot.get("detail") or ""
+    now = time.strftime("%H:%M:%S")
+    if state == "starting":
+        return [{"timestamp": now, "level": "WARN", "source": "services", "message": "starting tensor services…"}]
+    if state in ("conflict", "error"):
+        return [{"timestamp": now, "level": "ERROR", "source": "services",
+                 "message": f"{detail or state} · log: {snapshot.get('log') or 'state/logs/serve-status.log'}"}]
+    return []
+
+
+def status_lines(snap: dict | None, error: str = "", supervisor: dict | None = None) -> list[dict[str, str]]:
+    """Route, compile, guard, leases, cache, threshold and readiness events, as log entries.
+
+    `supervisor` is the add-on's service supervisor snapshot (see `supervisor_lines`), so a
+    drawer that is still waiting for the services says so instead of looking broken.
+    """
     # Time is always column 1: a row stamps its own last change when it has one (a route, a
     # compile, an event), else the time of the snapshot it was read from.
     snap = normalize(snap)
+    services = supervisor_lines(supervisor)
     if not snap:
-        return [{"timestamp": time.strftime("%H:%M:%S"), "level": "WARN", "source": "tensor",
-                 "message": f"monitor offline ({error or 'not started'}) · run: tanukura-tensor services start"}]
+        return services or [{"timestamp": time.strftime("%H:%M:%S"), "level": "WARN", "source": "tensor",
+                             "message": f"monitor offline ({error or 'not started'}) · run: tanukura-tensor services start"}]
     seen = snap.get("ts") or time.time()
 
     def at(ts: float | None) -> str:
         return time.strftime("%H:%M:%S", time.localtime(ts or seen))
     act = snap.get("activity") or {}
-    out = []
+    out = list(services)
     route = act.get("route") or {}
     out.append({"timestamp": at(route.get("ts")), "level": "INFO", "source": "route",
                 "message": route.get("detail") or "no requests through the bridge yet"})

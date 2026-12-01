@@ -99,6 +99,7 @@ def current_frame() -> ChatFrame:
         # tanukura-tensor's cluster & local GPU section: reads the local status service, never ssh.
         _STATE["tensor"] = TensorPanel()
         _STATE["frame"].add_panel(DrawerPanel(TENSOR_PANEL, TENSOR_TITLE, _STATE["tensor"].render, render_at=_STATE["tensor"].render))
+        _STATE["tensor"].start_services()  # hidden, once per window, off the UI thread
     return _STATE["frame"]
 
 

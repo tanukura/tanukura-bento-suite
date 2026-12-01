@@ -12,6 +12,8 @@ comes from the status service via `TensorFeed`; everything else runs the
                                             the drawer dot goes yellow, then green when ready
   /t tensor unload <target> [--execute --confirm-stop <target>]
   /t tensor temp c|f                        temperature unit for the drawer and dashboard
+  /t tensor services start|stop|status      the two local services (hidden, no console window);
+                                            they also start by themselves when the drawer opens
 
 The CLI enforces the gates (--execute, preflight, --confirm-stop); this wrapper only
 passes arguments through, so a real swap is never one keystroke away.
@@ -76,16 +78,28 @@ def _spawn(argv: list[str]) -> str:
     return f"狸 started: tanukura-tensor {' '.join(argv)}\n  log: {log}\n  watch the drawer: yellow = loading, green = ready"
 
 
-def format_status(snap: dict | None, error: str, unit: str) -> str:
+def _supervisor_snapshot() -> dict | None:
+    """This window's service state, once the drawer has started them (creating nothing)."""
+    try:
+        from tanukura_tui import tensor_supervisor
+
+        running = tensor_supervisor.current()
+        return running.snapshot() if running is not None else None
+    except Exception:  # noqa: BLE001 - a drawer that never opened is not an error
+        return None
+
+
+def format_status(snap: dict | None, error: str, unit: str, supervisor: dict | None = None) -> str:
     if not snap:
-        return f"狸 tanukura-tensor monitor offline ({error or 'not started'}); run: tanukura-tensor services start"
+        rows = tensor_feed.status_lines(None, error, supervisor)
+        return "\n".join(f"狸 {r['timestamp']} {r['source']:<8} {r['message']}" for r in rows)
     lines = [f"狸 tanukura-tensor · temps in °{unit}"]
     rows = tensor_feed.node_rows(snap, unit)
     w = max([10] + [len(r["name"]) for r in rows])  # discovered hostnames vary in length
     for r in rows:
         lines.append(f"  {r['dot']:<6} {r['name']:<{w}} {r['status']:<12} {r['model_id'][:30]:<30} "
                      f"dec {r['decode_fmt']:>7}  pre {r['prefill_fmt']:>7}  {r['temp_fmt']:>6}")
-    lines += [f"  {e['timestamp']} {e['source']:<8} {e['message']}" for e in tensor_feed.status_lines(snap, error)]
+    lines += [f"  {e['timestamp']} {e['source']:<8} {e['message']}" for e in tensor_feed.status_lines(snap, error, supervisor)]
     return "\n".join(lines)
 
 
@@ -99,7 +113,12 @@ def handle_tensor_command(args: Sequence[str], *, run: Callable[[list[str]], str
         return USAGE
     if sub == "status":
         f = feed or tensor_feed.TensorFeed(timeout_s=1.0)
-        return format_status(f.poll(force=True), f.error, tensor_feed.load_temp_unit())
+        return format_status(f.poll(force=True), f.error, tensor_feed.load_temp_unit(), _supervisor_snapshot())
+    if sub == "services":
+        verb = (rest[0].lower() if rest else "status")
+        if verb not in ("start", "stop", "restart", "status", "ensure"):
+            return "Usage: /t tensor services start|stop|status"
+        return run(["services", verb, *rest[1:]])  # flags such as --persistent pass straight through
     if sub in ("models", "catalog"):
         return run(["catalog", *(["--refresh"] if "--refresh" in rest else [])])
     if sub == "temp":

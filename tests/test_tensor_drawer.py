@@ -365,3 +365,89 @@ def test_a_long_hostname_is_shown_whole_at_66_columns() -> None:
     panel = TensorPanel(TensorFeed("http://x/status", fetch=lambda u, t: long), unit="C", save_unit=lambda u: None, clock=lambda: 0.0)
     text = _plain(panel.render(66, 64))
     assert "gb10-rack2-node7" in text and "61°C" in text
+
+
+# --- services: started by the drawer, kept alive by this window's lease --------------------
+
+class _Supervisor:
+    """Stands in for `tanukura_tui.tensor_supervisor.Supervisor`: counts starts, reports state."""
+
+    def __init__(self, state: str = "ready", detail: str = "") -> None:
+        self.starts = 0
+        self.state = {"state": state, "detail": detail, "log": "addon/state/logs/serve-status.log"}
+
+    def start(self) -> None:
+        self.starts += 1
+
+    def snapshot(self) -> dict:
+        return self.state
+
+
+def test_a_starting_drawer_says_the_services_are_starting_not_offline() -> None:
+    rows = tensor_feed.status_lines(None, "", _Supervisor("starting").snapshot())
+    assert len(rows) == 1 and rows[0]["level"] == "WARN" and "starting tensor services" in rows[0]["message"]
+    assert "monitor offline" not in rows[0]["message"]
+
+
+def test_a_service_conflict_is_a_red_row_with_the_log_to_read() -> None:
+    rows = tensor_feed.status_lines(SNAP, "", _Supervisor("conflict", "port 18766 is held by another process").snapshot())
+    assert rows[0]["level"] == "ERROR" and rows[0]["source"] == "services"
+    assert "held by another process" in rows[0]["message"]
+    assert "addon/state/logs/serve-status.log" in rows[0]["message"]
+    assert [r["source"] for r in rows[1:4]] == ["route", "compile", "guard"]  # the log still follows
+
+
+def test_off_and_ready_add_no_row() -> None:
+    assert tensor_feed.supervisor_lines(_Supervisor("off", "not installed").snapshot()) == []
+    assert tensor_feed.supervisor_lines(_Supervisor("ready").snapshot()) == []
+    assert tensor_feed.supervisor_lines(None) == []
+
+
+def test_the_panel_paints_the_services_row() -> None:
+    panel = TensorPanel(TensorFeed("off"), unit="C", clock=lambda: 0.0, save_unit=lambda u: None,
+                        supervisor=_Supervisor("starting"))
+    assert "starting tensor services" in _plain(panel.render(80, 40))
+
+
+def test_the_drawer_starts_the_services_once_without_blocking_the_paint(tmp_path) -> None:
+    import time
+
+    from tanukura_tui import tensor_supervisor
+
+    ensured: list[int] = []
+
+    def slow_ensure(_dest):
+        ensured.append(1)
+        time.sleep(0.2)  # a real ensure waits for health; a paint must not
+        return {"installed": True, "autostart": True,
+                "services": {"serve-status": {"pid": 11, "port": 18765, "healthy": True, "started_now": True}}}
+
+    sup = tensor_supervisor.Supervisor(dest=tmp_path, interval=0.05, ensure=slow_ensure,
+                                       post=lambda url, body: {}, delete=lambda url: {})
+    panel = TensorPanel(TensorFeed("http://x/status", fetch=lambda u, t: SNAP), unit="C", save_unit=lambda u: None,
+                        supervisor=sup)
+    began = time.monotonic()
+    panel.start_services()
+    panel.start_services()  # the drawer may build this section twice; one ensure, one lease
+    assert time.monotonic() - began < 0.15
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and sup.snapshot()["state"] != "ready":
+        time.sleep(0.01)
+    assert sup.snapshot()["state"] == "ready" and len(ensured) == 1
+
+
+def test_a_disabled_feed_never_starts_the_services() -> None:
+    sup = _Supervisor()
+    TensorPanel(TensorFeed("off"), unit="C", save_unit=lambda u: None, supervisor=sup).start_services()
+    assert sup.starts == 0
+
+
+def test_services_passes_the_verb_and_its_flags_to_the_cli() -> None:
+    calls: list[list[str]] = []
+    out = tensor_command.handle_tensor_command(["services", "start", "--persistent"], run=lambda a: calls.append(a) or "ok")
+    assert out == "ok" and calls == [["services", "start", "--persistent"]]
+
+    tensor_command.handle_tensor_command(["services"], run=lambda a: calls.append(a) or "")
+    assert calls[-1] == ["services", "status"]  # no verb: status
+    assert "Usage" in tensor_command.handle_tensor_command(["services", "bogus"], run=lambda a: pytest.fail("never runs"))
