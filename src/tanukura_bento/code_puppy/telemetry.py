@@ -1277,12 +1277,38 @@ def compute_reading() -> ComputeSample | None:
     except Exception:  # noqa: BLE001
         disks, ram_used_gb, ram_total_gb = (), 0.0, 0.0
 
+    sandbox_active = 0
+    sandbox_ready = False
+    repo_map_cached = 0
+    repo_map_rust = False
+    try:
+        from tanukura_bento.code_puppy.repo_map import find_tanukura_map_binary
+        from tanukura_bento.manifest import get_bento_home
+
+        bhome = get_bento_home()
+        sbx_dir = bhome / "sandbox"
+        active_dir = sbx_dir / "active"
+        if active_dir.is_dir():
+            sandbox_active = sum(1 for _ in active_dir.glob("*.json"))
+        sbx_pkg = Path(__file__).resolve().parents[4] / "tanukura-tools" / "tanukura-sandbox" / "Containerfile"
+        sandbox_ready = (sbx_dir / "last_run.json").is_file() or sbx_pkg.is_file()
+        idx_dir = bhome / "index"
+        if idx_dir.is_dir():
+            repo_map_cached = sum(1 for _ in idx_dir.glob("*.json"))
+        repo_map_rust = find_tanukura_map_binary() is not None
+    except Exception:  # noqa: BLE001
+        pass
+
     active_model = str(getattr(status, "model", "") or "") or next((d.model for d in devices if d.model), "")
     return ComputeSample(
         devices=devices,
         disks=disks,
         ram_used_gb=ram_used_gb,
         ram_total_gb=ram_total_gb,
+        sandbox_active=sandbox_active,
+        sandbox_ready=sandbox_ready,
+        repo_map_cached=repo_map_cached,
+        repo_map_rust=repo_map_rust,
         tokens_in=_count(status, "context_tokens"),
         tokens_out=_count(status, "output_tokens"),
         tokens_today=ledger.tokens_today(),
