@@ -1267,9 +1267,22 @@ def compute_reading() -> ComputeSample | None:
                 enriched.append(replace(dev, tps=d_tps, avg_tps=dev.avg_tps or d_tps, decode_tps=dev.decode_tps or d_tps))
         devices = tuple(enriched)
 
+    disks: tuple[Any, ...] = ()
+    ram_used_gb = 0.0
+    ram_total_gb = 0.0
+    try:
+        from tanukura_bento.code_puppy.model_pipeline import probe_system_storage
+
+        disks, ram_used_gb, ram_total_gb = probe_system_storage()
+    except Exception:  # noqa: BLE001
+        disks, ram_used_gb, ram_total_gb = (), 0.0, 0.0
+
     active_model = str(getattr(status, "model", "") or "") or next((d.model for d in devices if d.model), "")
     return ComputeSample(
         devices=devices,
+        disks=disks,
+        ram_used_gb=ram_used_gb,
+        ram_total_gb=ram_total_gb,
         tokens_in=_count(status, "context_tokens"),
         tokens_out=_count(status, "output_tokens"),
         tokens_today=ledger.tokens_today(),

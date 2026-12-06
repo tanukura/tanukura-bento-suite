@@ -83,6 +83,11 @@ from tanukura_bento.code_puppy.drawer_panels import (
     save_active_panel,
     save_drawer_ratio,
 )
+from tanukura_bento.code_puppy.model_pipeline import (
+    download_verify_and_link_models_async,
+    probe_system_storage,
+    resolve_and_link_cheat_models,
+)
 from tanukura_bento.code_puppy.telemetry import (
     compute_reading,
     install_status_telemetry,
@@ -301,10 +306,32 @@ def current_frame() -> ChatFrame:
             on_cheat_swap=hotswap_cheat_code_async,
         )
         tts = TtsPanel(deck)
+        rom_genie: RomGeniePanel
+
+        def _on_download_models(cart: Any, cheat: Any, plan: Any) -> str:
+            def _progress(msg: str) -> None:
+                rom_genie.status_message = msg
+
+            def _done(res: Any) -> None:
+                rom_genie.last_pipeline_plan = res
+                rom_genie.status_message = res.summary
+
+            download_verify_and_link_models_async(
+                cart,
+                cheat,
+                plan,
+                on_progress=_progress,
+                on_complete=_done,
+            )
+            return f"★ Downloading {len(plan.missing_items)} model(s) -> cipher-crest SHA-256 -> hard-link…"
+
         rom_genie = RomGeniePanel(
             deck,
             audit_provider=audit_cheat_models_across_hosts,
             on_refresh_hosts=refresh_remote_host_models_async,
+            disk_provider=lambda: probe_system_storage()[0],
+            on_resolve_models=resolve_and_link_cheat_models,
+            on_download_models=_on_download_models,
         )
         emulator = EmulatorPanel(library, models=models, targets=targets)
         tui_config = TuiConfigPanel(on_change=_persist_tui_appearance)

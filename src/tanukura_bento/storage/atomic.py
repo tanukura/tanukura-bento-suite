@@ -201,3 +201,16 @@ def atomic_write_bytes(
     ) as fh:
         fh.write(data)
     return dest
+
+
+def atomic_promote_file(source: str | Path, target: str | Path) -> Path:
+    """Fsync a staged `.part` file and atomically replace `target` (`DUR-07` / `AP-DUR-001`)."""
+    src = Path(source)
+    dest = Path(target)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with src.open("r+b") as fh:
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(src, dest)
+    _fsync_directory(dest.parent)
+    return dest
