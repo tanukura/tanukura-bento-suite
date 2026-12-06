@@ -102,8 +102,11 @@ def resolve_repo_path(name: str) -> Path:
         path = TANUKURA_ROOT / candidate
         if path.is_dir():
             return path
+        tools_path = TOOLS_ROOT / candidate
+        if tools_path.is_dir():
+            return tools_path
     raise FileNotFoundError(
-        f"Repository {name!r} not found under {TANUKURA_ROOT} (checked {candidates})"
+        f"Repository {name!r} not found under {TANUKURA_ROOT} or {TOOLS_ROOT} (checked {candidates})"
     )
 
 
