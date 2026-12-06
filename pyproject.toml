@@ -7,7 +7,7 @@ name = "tanukura-bento-suite"
 version = "0.0.1"
 description = "Tanukura Bento platform foundation: inter-app discovery, local event bus, shared contracts, and UI/engineering continuity standards."
 readme = "README.md"
-license = { text = "AGPL-3.0-only" }
+license = { text = "MIT" }
 authors = [{ name = "Tanukura" }]
 requires-python = ">=3.12"
 dependencies = [

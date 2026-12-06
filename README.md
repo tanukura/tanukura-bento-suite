@@ -12,7 +12,7 @@
 
 <p>
   <a href="https://github.com/tanukura"><img src="https://img.shields.io/badge/Tanukura-Bento_v0.0.1-BA2F1D?style=flat" alt="Tanukura Bento v0.0.1" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-0EA5E9?style=flat" alt="License AGPL-3.0-only" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License MIT" /></a>
   <a href="DESIGN.md"><img src="https://img.shields.io/badge/Docs-DESIGN.md-10B981?style=flat" alt="Platform Design" /></a>
   <a href="standards/APP_CHECKLIST.md"><img src="https://img.shields.io/badge/Standards-App_Checklist-7C3AED?style=flat" alt="App Checklist" /></a>
 </p>
@@ -123,7 +123,7 @@ tanukura-bento-suite/
 │   └── cli.py                          # `bento` CLI (status, ports, events)
 ├── tests/test_bento.py
 ├── DESIGN.md                           # Platform architecture, Mermaid flows & event catalog
-├── LICENSE                             # AGPL-3.0-only
+├── LICENSE                             # MIT
 └── pyproject.toml
 ```
 
@@ -131,7 +131,7 @@ tanukura-bento-suite/
 
 ## License
 
-GNU Affero General Public License v3.0 only ([`AGPL-3.0-only`](LICENSE)).
+MIT License ([`MIT`](LICENSE)).
 
 <div align="center">
   <sub>Crafted by <a href="https://github.com/tanukura"><strong>Tanukura</strong></a> · Core Foundation of the <strong>Bento v0.0.1</strong> Platform · <a href="DESIGN.md">Platform Design</a></sub>
