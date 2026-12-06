@@ -48,6 +48,7 @@ _TOP_LEVEL_ITEMS: tuple[tuple[str, str], ...] = (
     ("workflow", "狸 Inspect steps, entrypoints & rollback rules for a workflow ID"),
     ("next", "狸 Recommend next tool/step for an intent or workflow:step:outcome"),
     ("map", "狸 Fast native Rust Python repo-map, symbol query, callers & AST audit"),
+    ("sandbox", "狸 Standalone rootless Podman Linux /sandbox (durable leases & graceful shutdown)"),
     ("status", "狸 Show active cartridge loadout, token savings & Bento peer health"),
     ("enable", "狸 Enable a Tanukura cartridge (or 'all') for the active LLM agent"),
     ("disable", "狸 Disable a Tanukura cartridge (or 'all') to save context tokens"),
@@ -230,6 +231,23 @@ class TanukuraCompleter(_BaseCompleter):
                             start_position=start_pos,
                             display=repo_name,
                             display_meta=meta,
+                        )
+                return
+
+            if subcmd_low == "sandbox":
+                for act, desc in (
+                    ("doctor", "Inspect Podman backend, image readiness & managed containers"),
+                    ("build", "Build localhost/tanukura-sandbox:latest from Containerfile"),
+                    ("run", "Run a Linux command inside the durable /sandbox with graceful SIGTERM"),
+                    ("cleanup", "Reap orphaned managed containers & stale leases"),
+                    ("stop", "Gracefully stop a managed sandbox container (or 'all')"),
+                ):
+                    if act.startswith(partial_low):
+                        yield Completion(
+                            act,
+                            start_position=start_pos,
+                            display=act,
+                            display_meta=desc,
                         )
                 return
             return

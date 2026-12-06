@@ -62,6 +62,7 @@ def format_help_overview() -> str:
         "  /t workflow <id> [--json]  Inspect exact steps, entrypoints & rollback rules for a workflow",
         "  /t next <intent|id:step:outcome> [--resolve-code] [--json]  Route next tool & live code coordinates",
         "  /t map <repo> [query <q>|callers <sym>|audit] [--json]  Native Rust Python repo-map & AST audit",
+        "  /t sandbox [doctor|build|cleanup|stop|run ...]  Standalone rootless Podman Linux /sandbox (graceful SIGTERM)",
         "",
         "Standards-Governed Studio Subcommands (always available, 0 LLM tokens):",
     ]
@@ -362,6 +363,23 @@ def handle_tanukura_command(
         from tanukura_bento.code_puppy.repo_map import handle_map_subcommand
 
         return handle_map_subcommand(rest)
+
+    if sub == "sandbox":
+        import io
+        import sys
+        from contextlib import redirect_stdout
+
+        sbx_src = Path(__file__).resolve().parents[4] / "tanukura-tools" / "tanukura-sandbox" / "src"
+        if sbx_src.is_dir() and str(sbx_src) not in sys.path:
+            sys.path.insert(0, str(sbx_src))
+        try:
+            from tanukura_sandbox.cli import main as sandbox_main
+        except ImportError as exc:
+            return f"狸 tanukura-sandbox unavailable: {exc}"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            sandbox_main(list(rest))
+        return buf.getvalue().rstrip()
 
     if sub == "tensor":  # tanukura-tensor (tensor_feed + its CLI); see tensor_command.py
         from tanukura_bento.code_puppy.tensor_command import handle_tensor_command
