@@ -244,10 +244,15 @@ def mount_hub_routes(
         return export_workflow_manifest()
 
     @app.get("/api/hub/workflows/next")
-    def hub_workflow_next(q: str = "", step: str = "", outcome: str = "ok") -> dict[str, Any]:
+    def hub_workflow_next(
+        q: str = "",
+        step: str = "",
+        outcome: str = "ok",
+        resolve_code: bool = False,
+    ) -> dict[str, Any]:
         from tanukura_bento.code_puppy.workflows import recommend_next_step
 
-        return recommend_next_step(q, current_step=step, outcome=outcome)
+        return recommend_next_step(q, current_step=step, outcome=outcome, resolve_code=resolve_code)
 
     @app.get("/api/hub/workflows/{workflow_id}")
     def hub_get_workflow(workflow_id: str) -> dict[str, Any]:
@@ -257,6 +262,58 @@ def mount_hub_routes(
         if data is None:
             raise HTTPException(status_code=404, detail=f"Unknown workflow {workflow_id!r}")
         return data
+
+    # --- Native Rust Python Semantic Repo Map (`tanukura-map`, read-only) ---
+    @app.get("/api/hub/map")
+    def hub_map_repos() -> dict[str, Any]:
+        from tanukura_bento.code_puppy.repo_map import (
+            REPO_MAP_SCHEMA_VERSION,
+            find_tanukura_map_binary,
+            list_known_repos,
+        )
+
+        bin_path = find_tanukura_map_binary()
+        return {
+            "schema": REPO_MAP_SCHEMA_VERSION,
+            "rust_binary_available": bin_path is not None,
+            "repos": list_known_repos(),
+        }
+
+    @app.get("/api/hub/map/{repo}/query")
+    def hub_map_query(repo: str, q: str = "", limit: int = 12) -> dict[str, Any]:
+        from tanukura_bento.code_puppy.repo_map import map_query
+
+        try:
+            return map_query(repo, q, limit=max(1, min(50, limit)))
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+
+    @app.get("/api/hub/map/{repo}/callers")
+    def hub_map_callers(repo: str, target: str = "", limit: int = 25) -> dict[str, Any]:
+        from tanukura_bento.code_puppy.repo_map import map_callers
+
+        try:
+            return map_callers(repo, target, limit=max(1, min(100, limit)))
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+
+    @app.get("/api/hub/map/{repo}/audit")
+    def hub_map_audit(repo: str, include_tests: bool = False) -> dict[str, Any]:
+        from tanukura_bento.code_puppy.repo_map import map_audit
+
+        try:
+            return map_audit(repo, include_tests=include_tests)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+
+    @app.get("/api/hub/map/{repo}")
+    def hub_map_overview(repo: str, max_modules: int = 80) -> dict[str, Any]:
+        from tanukura_bento.code_puppy.repo_map import map_overview
+
+        try:
+            return map_overview(repo, max_modules=max(1, min(300, max_modules)))
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
 
     @app.post("/api/hub/nodes/doctor", dependencies=[Depends(require_bento_token)])
     def hub_nodes_doctor(payload: NodeDoctorPayload) -> dict[str, Any]:

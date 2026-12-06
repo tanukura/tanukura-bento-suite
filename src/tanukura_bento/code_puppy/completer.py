@@ -47,6 +47,7 @@ _TOP_LEVEL_ITEMS: tuple[tuple[str, str], ...] = (
     ("workflows", "狸 List canonical Tanukura tool-chaining workflows (--json)"),
     ("workflow", "狸 Inspect steps, entrypoints & rollback rules for a workflow ID"),
     ("next", "狸 Recommend next tool/step for an intent or workflow:step:outcome"),
+    ("map", "狸 Fast native Rust Python repo-map, symbol query, callers & AST audit"),
     ("status", "狸 Show active cartridge loadout, token savings & Bento peer health"),
     ("enable", "狸 Enable a Tanukura cartridge (or 'all') for the active LLM agent"),
     ("disable", "狸 Disable a Tanukura cartridge (or 'all') to save context tokens"),
@@ -211,6 +212,19 @@ class TanukuraCompleter(_BaseCompleter):
                             start_position=start_pos,
                             display=wf.id,
                             display_meta=f"[{wf.category}] {wf.title}",
+                        )
+                return
+
+            if subcmd_low == "map":
+                from tanukura_bento.code_puppy.repo_map import list_known_repos
+
+                for repo_name in list_known_repos():
+                    if repo_name.lower().startswith(partial_low):
+                        yield Completion(
+                            repo_name,
+                            start_position=start_pos,
+                            display=repo_name,
+                            display_meta="Python repo (tanukura-map Rust indexer)",
                         )
                 return
             return

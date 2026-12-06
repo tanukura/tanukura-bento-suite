@@ -817,6 +817,7 @@ def recommend_next_step(
     *,
     current_step: str = "",
     outcome: str = "ok",
+    resolve_code: bool = False,
 ) -> dict[str, Any]:
     """Recommend the exact next Tanukura tool/step for either a state transition or natural intent.
 
@@ -824,7 +825,26 @@ def recommend_next_step(
     - Exact transition shorthand: `"model-provision:rom_genie.audit:missing"`
     - Explicit arguments: `recommend_next_step("model-provision", current_step="rom_genie.audit", outcome="missing")`
     - Natural language intent: `"ComfyUI is missing safetensors weights"`, `"deduplicate models"`, `"audit svg contrast"`
+
+    When `resolve_code=True`, enriches `next_step` with live file, line range, typed signature,
+    and importer count from the Rust `tanukura-map` semantic indexer.
     """
+    rec = _recommend_next_step_core(query, current_step=current_step, outcome=outcome)
+    if resolve_code and isinstance(rec.get("next_step"), dict):
+        from tanukura_bento.code_puppy.repo_map import resolve_entrypoint_coordinates
+
+        coords = resolve_entrypoint_coordinates(str(rec["next_step"].get("entrypoint", "")))
+        if coords is not None:
+            rec["resolved_code"] = coords
+    return rec
+
+
+def _recommend_next_step_core(
+    query: str,
+    *,
+    current_step: str = "",
+    outcome: str = "ok",
+) -> dict[str, Any]:
     raw = (query or "").strip()
 
     # 1. Colon-delimited state transition (`workflow:step` or `workflow:step:outcome`)
@@ -986,6 +1006,12 @@ def format_recommendation_text(rec: dict[str, Any]) -> str:
         lines.append(f"  Action:   {nxt['action']}")
     else:
         lines.append(f"  State:    terminal (`{rec.get('next_step_id')}`)")
+    rc = rec.get("resolved_code")
+    if isinstance(rc, dict) and rc.get("file"):
+        lines.append(
+            f"  Code:     {rc['repo']}/{rc['file']}:L{rc['line_start']}-L{rc['line_end']}  "
+            f"[{rc.get('engine', '')}]  {rc.get('signature', '')}"
+        )
     if rec.get("alternatives"):
         lines.append(f"  Also see: {', '.join(rec['alternatives'])}")
     return "\n".join(lines)
@@ -1024,11 +1050,13 @@ def handle_workflows_subcommand(sub: str, rest: Sequence[str]) -> str:
         return format_workflow_detail(wf_id)
 
     # sub == "next"
+    resolve_code = any(tok.lower() in ("--resolve-code", "--code") for tok in positional)
+    positional = [tok for tok in positional if tok.lower() not in ("--resolve-code", "--code")]
     if not positional:
         usage = (
-            "Usage: /t next <intent | workflow:step[:outcome]> [--json]\n"
+            "Usage: /t next <intent | workflow:step[:outcome]> [--resolve-code] [--json]\n"
             "  Examples:\n"
-            "    /t next \"comfyui missing models\" --json\n"
+            "    /t next \"comfyui missing models\" --resolve-code --json\n"
             "    /t next model-provision:rom_genie.audit:missing --json\n"
             "    /t next model-provision:cipher_crest.sha256_verify:hash_mismatch --json"
         )
@@ -1037,7 +1065,7 @@ def handle_workflows_subcommand(sub: str, rest: Sequence[str]) -> str:
         return usage
 
     query = " ".join(positional)
-    rec = recommend_next_step(query)
+    rec = recommend_next_step(query, resolve_code=resolve_code)
     if want_json:
         return json.dumps(rec, indent=2, ensure_ascii=False)
     return format_recommendation_text(rec)

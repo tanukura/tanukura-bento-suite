@@ -60,7 +60,8 @@ def format_help_overview() -> str:
         "  /t tensor [status|models|plan|swap|unload|temp c|f]  cluster & local GPU models (dry-run unless --execute)",
         "  /t workflows [--json]      List canonical Tanukura tool-chaining workflows",
         "  /t workflow <id> [--json]  Inspect exact steps, entrypoints & rollback rules for a workflow",
-        "  /t next <intent|id:step:outcome> [--json]  Route next tool/cartridge for an intent or step outcome",
+        "  /t next <intent|id:step:outcome> [--resolve-code] [--json]  Route next tool & live code coordinates",
+        "  /t map <repo> [query <q>|callers <sym>|audit] [--json]  Native Rust Python repo-map & AST audit",
         "",
         "Standards-Governed Studio Subcommands (always available, 0 LLM tokens):",
     ]
@@ -356,6 +357,11 @@ def handle_tanukura_command(
         from tanukura_bento.code_puppy.workflows import handle_workflows_subcommand
 
         return handle_workflows_subcommand(sub, rest)
+
+    if sub == "map":
+        from tanukura_bento.code_puppy.repo_map import handle_map_subcommand
+
+        return handle_map_subcommand(rest)
 
     if sub == "tensor":  # tanukura-tensor (tensor_feed + its CLI); see tensor_command.py
         from tanukura_bento.code_puppy.tensor_command import handle_tensor_command
