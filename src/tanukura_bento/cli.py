@@ -533,6 +533,17 @@ def puppy_cli(
     typer.echo(handle_tanukura_command(tokens))
 
 
+@app.command(
+    "oauth",
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+)
+def oauth_cli(ctx: typer.Context) -> None:
+    """OAuth 2.0 Device Flow (RFC 8628) & Loopback PKCE (RFC 7636) via `key-keep` (same as `/t oauth`)."""
+    from tanukura_bento.code_puppy.oauth_command import handle_oauth_subcommand
+
+    typer.echo(handle_oauth_subcommand(list(ctx.args)))
+
+
 @app.command()
 def status() -> None:
     """Show all registered Bento apps and probe their live localhost health."""

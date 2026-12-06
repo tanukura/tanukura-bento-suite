@@ -315,6 +315,28 @@ def mount_hub_routes(
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from None
 
+    # --- Redacted OAuth 2.0 Connection Status (`key-keep`, read-only, never exposes raw tokens) ---
+    @app.get("/api/hub/oauth/providers")
+    def hub_oauth_providers() -> dict[str, Any]:
+        from tanukura_bento.code_puppy.oauth_command import list_oauth_providers
+
+        return list_oauth_providers()
+
+    @app.get("/api/hub/oauth/status")
+    def hub_oauth_status_all() -> dict[str, Any]:
+        from tanukura_bento.code_puppy.oauth_command import get_oauth_status
+
+        return get_oauth_status()
+
+    @app.get("/api/hub/oauth/status/{provider}")
+    def hub_oauth_status_provider(provider: str) -> dict[str, Any]:
+        from tanukura_bento.code_puppy.oauth_command import get_oauth_status
+
+        res = get_oauth_status(provider)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Invalid OAuth provider"))
+        return res
+
     @app.post("/api/hub/nodes/doctor", dependencies=[Depends(require_bento_token)])
     def hub_nodes_doctor(payload: NodeDoctorPayload) -> dict[str, Any]:
         return run_cluster_doctor(

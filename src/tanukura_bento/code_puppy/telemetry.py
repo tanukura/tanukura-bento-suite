@@ -1281,6 +1281,7 @@ def compute_reading() -> ComputeSample | None:
     sandbox_ready = False
     repo_map_cached = 0
     repo_map_rust = False
+    oauth_connected = 0
     try:
         from tanukura_bento.code_puppy.repo_map import find_tanukura_map_binary
         from tanukura_bento.manifest import get_bento_home
@@ -1298,6 +1299,14 @@ def compute_reading() -> ComputeSample | None:
         repo_map_rust = find_tanukura_map_binary() is not None
     except Exception:  # noqa: BLE001
         pass
+    try:
+        from tanukura_bento.code_puppy.oauth_command import get_oauth_status
+
+        oauth_doc = get_oauth_status()
+        if oauth_doc.get("ok"):
+            oauth_connected = int(oauth_doc.get("count") or 0)
+    except Exception:  # noqa: BLE001
+        oauth_connected = 0
 
     active_model = str(getattr(status, "model", "") or "") or next((d.model for d in devices if d.model), "")
     return ComputeSample(
@@ -1309,6 +1318,7 @@ def compute_reading() -> ComputeSample | None:
         sandbox_ready=sandbox_ready,
         repo_map_cached=repo_map_cached,
         repo_map_rust=repo_map_rust,
+        oauth_connected=oauth_connected,
         tokens_in=_count(status, "context_tokens"),
         tokens_out=_count(status, "output_tokens"),
         tokens_today=ledger.tokens_today(),

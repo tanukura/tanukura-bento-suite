@@ -14,6 +14,7 @@ import contextlib
 import errno
 import os
 import stat
+import time
 import uuid
 from pathlib import Path
 from typing import IO, Any, Literal
@@ -143,7 +144,14 @@ class AtomicFileWriter:
             if target_mode is not None:
                 os.chmod(self._tmp_path, target_mode)
 
-            os.replace(self._tmp_path, self.target)
+            for attempt in range(12):
+                try:
+                    os.replace(self._tmp_path, self.target)
+                    break
+                except PermissionError:
+                    if not _is_windows() or attempt == 11:
+                        raise
+                    time.sleep(0.005 * (attempt + 1))
             self._tmp_path = None
             _fsync_directory(self.target.parent)
         except BaseException:

@@ -610,9 +610,9 @@ def test_spec_apache2_licensing_hygiene() -> None:
             assert "bentod-enterprise" not in content
 
     root_license = (SUITE_ROOT / "LICENSE").read_text(encoding="utf-8")
-    assert "GNU AFFERO GENERAL PUBLIC LICENSE" in root_license
+    assert "MIT License" in root_license
     root_pyproject = (SUITE_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'license = { text = "AGPL-3.0-only" }' in root_pyproject
+    assert 'license = { text = "MIT" }' in root_pyproject
 
 
 def test_draft_2020_12_schemas_and_compiled_artifacts() -> None:

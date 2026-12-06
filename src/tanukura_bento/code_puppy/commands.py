@@ -63,6 +63,7 @@ def format_help_overview() -> str:
         "  /t next <intent|id:step:outcome> [--resolve-code] [--json]  Route next tool & live code coordinates",
         "  /t map <repo> [query <q>|callers <sym>|audit] [--json]  Native Rust Python repo-map & AST audit",
         "  /t sandbox [doctor|build|cleanup|stop|run ...]  Standalone rootless Podman Linux /sandbox (graceful SIGTERM)",
+        "  /t oauth [providers|login|status|refresh|logout]  OAuth 2.0 Device Flow (RFC 8628) & Loopback PKCE via key-keep",
         "",
         "Standards-Governed Studio Subcommands (always available, 0 LLM tokens):",
     ]
@@ -380,6 +381,11 @@ def handle_tanukura_command(
         with redirect_stdout(buf):
             sandbox_main(list(rest))
         return buf.getvalue().rstrip()
+
+    if sub == "oauth":
+        from tanukura_bento.code_puppy.oauth_command import handle_oauth_subcommand
+
+        return handle_oauth_subcommand(rest)
 
     if sub == "tensor":  # tanukura-tensor (tensor_feed + its CLI); see tensor_command.py
         from tanukura_bento.code_puppy.tensor_command import handle_tensor_command

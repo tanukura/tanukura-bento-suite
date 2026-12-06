@@ -39,14 +39,19 @@ MUTATING_HTTP_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 MUTATING_DECORATOR_ATTRS = frozenset({"post", "put", "patch", "delete"})
 WILDCARD_ORIGIN_REGEXES = frozenset({"*", ".*", ".+", "^.*$", "^.+$"})
 
+def _tool_repo(name: str) -> Path:
+    consolidated = WORKSPACE_ROOT / "tanukura-tools" / name
+    return consolidated if consolidated.is_dir() else WORKSPACE_ROOT / name
+
+
 APP_SECURITY_TARGETS: list[tuple[str, Path, int, bool]] = [
     ("hub_api", SUITE_ROOT / "src" / "tanukura_bento" / "hub_api.py", 13, True),
     ("mcp_server", SUITE_ROOT / "src" / "tanukura_bento" / "mcp_server.py", 1, True),
     ("fastapi_kit", SUITE_ROOT / "src" / "tanukura_bento" / "fastapi_kit.py", 1, False),
-    ("model-mapper", WORKSPACE_ROOT / "model-mapper" / "src" / "model_mapper" / "api" / "app.py", 44, True),
-    ("pr-proctor", WORKSPACE_ROOT / "pr-proctor" / "src" / "pr_proctor" / "api.py", 23, True),
-    ("stream-steward", WORKSPACE_ROOT / "stream-steward" / "src" / "stream_steward" / "api.py", 8, True),
-    ("vm-vanguard", WORKSPACE_ROOT / "tanukura-tools" / "vm-vanguard" / "src" / "vm_vanguard" / "bento_bridge.py", 9, True),
+    ("model-mapper", _tool_repo("model-mapper") / "src" / "model_mapper" / "api" / "app.py", 44, True),
+    ("pr-proctor", _tool_repo("pr-proctor") / "src" / "pr_proctor" / "api.py", 23, True),
+    ("stream-steward", _tool_repo("stream-steward") / "src" / "stream_steward" / "api.py", 8, True),
+    ("vm-vanguard", _tool_repo("vm-vanguard") / "src" / "vm_vanguard" / "bento_bridge.py", 9, True),
 ]
 
 
@@ -2043,10 +2048,10 @@ def test_ap_sec_002_runtime_peer_apps_when_importable(
     monkeypatch.delenv("BENTO_TOKEN", raising=False)
 
     peer_src_dirs = [
-        WORKSPACE_ROOT / "pr-proctor" / "src",
-        WORKSPACE_ROOT / "stream-steward" / "src",
-        WORKSPACE_ROOT / "model-mapper" / "src",
-        WORKSPACE_ROOT / "tanukura-tools" / "vm-vanguard" / "src",
+        _tool_repo("pr-proctor") / "src",
+        _tool_repo("stream-steward") / "src",
+        _tool_repo("model-mapper") / "src",
+        _tool_repo("vm-vanguard") / "src",
     ]
     added_paths: list[str] = []
     for src_dir in peer_src_dirs:

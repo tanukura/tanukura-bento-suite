@@ -87,6 +87,12 @@ from tanukura_bento.code_puppy.catalog import (
 )
 from tanukura_bento.code_puppy.commands import handle_tanukura_command
 from tanukura_bento.code_puppy.completer import TanukuraCompleter
+from tanukura_bento.code_puppy.oauth_command import (
+    OAUTH_SCHEMA_VERSION,
+    get_oauth_status,
+    handle_oauth_subcommand,
+    list_oauth_providers,
+)
 from tanukura_bento.code_puppy.plugin import (
     install_into_code_puppy,
     register_code_puppy_plugin,
@@ -223,7 +229,11 @@ __all__ = [
     "list_pax_workspaces",
     "list_wagara_backgrounds",
     "list_workflows",
+    "list_oauth_providers",
     "load_config",
+    "OAUTH_SCHEMA_VERSION",
+    "get_oauth_status",
+    "handle_oauth_subcommand",
     "map_audit",
     "map_callers",
     "map_overview",

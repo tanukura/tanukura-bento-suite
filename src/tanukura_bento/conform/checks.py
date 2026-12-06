@@ -91,7 +91,9 @@ class Ctx:
         self.manifest = CartridgeManifest.from_yaml((cartridge_dir / "cartridge.yaml").read_text(encoding="utf-8"))
         self.tmp = Path(tempfile.mkdtemp(prefix="bento-conform-"))
         src = str(Path(tanukura_bento.__file__).resolve().parents[1])
-        self.pythonpath = [*(pythonpath or []), src]
+        cartridge_src = cartridge_dir / "src"
+        extra_paths = [str(cartridge_src)] if cartridge_src.is_dir() else []
+        self.pythonpath = [*(pythonpath or []), *extra_paths, src]
         self._counter = 0
 
     def cleanup(self) -> None:

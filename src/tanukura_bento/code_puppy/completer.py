@@ -49,6 +49,7 @@ _TOP_LEVEL_ITEMS: tuple[tuple[str, str], ...] = (
     ("next", "狸 Recommend next tool/step for an intent or workflow:step:outcome"),
     ("map", "狸 Fast native Rust Python repo-map, symbol query, callers & AST audit"),
     ("sandbox", "狸 Standalone rootless Podman Linux /sandbox (durable leases & graceful shutdown)"),
+    ("oauth", "狸 OAuth 2.0 Device Flow (RFC 8628) & Loopback PKCE into key-keep OS vault"),
     ("status", "狸 Show active cartridge loadout, token savings & Bento peer health"),
     ("enable", "狸 Enable a Tanukura cartridge (or 'all') for the active LLM agent"),
     ("disable", "狸 Disable a Tanukura cartridge (or 'all') to save context tokens"),
@@ -250,6 +251,45 @@ class TanukuraCompleter(_BaseCompleter):
                             display_meta=desc,
                         )
                 return
+
+            if subcmd_low == "oauth":
+                for act, desc in (
+                    ("providers", "List built-in OAuth 2.0 provider presets (github, microsoft, google, cloudflare, linear)"),
+                    ("login", "Run human-approved Device Flow or Loopback PKCE and store token in OS vault"),
+                    ("status", "Show redacted OAuth vault connection metadata (never raw tokens)"),
+                    ("refresh", "Silently refresh an existing stored OAuth token"),
+                    ("logout", "Delete a stored OAuth token bundle from the vault"),
+                ):
+                    if act.startswith(partial_low):
+                        yield Completion(
+                            act,
+                            start_position=start_pos,
+                            display=act,
+                            display_meta=desc,
+                        )
+                return
+            return
+
+        if subcmd_low == "oauth":
+            act_token, arg_tail = rem_lstripped.split(" ", 1)
+            if act_token.lower() in ("login", "status", "refresh", "logout") and " " not in arg_tail.lstrip():
+                prov_partial = arg_tail.lstrip()
+                prov_low = prov_partial.lower()
+                prov_start = -len(prov_partial)
+                for prov, desc in (
+                    ("github", "GitHub (RFC 8628 Device Flow)"),
+                    ("microsoft", "Microsoft Entra / Graph (RFC 8628 Device Flow)"),
+                    ("google", "Google / GCP / Workspace (RFC 7636 Loopback PKCE)"),
+                    ("cloudflare", "Cloudflare (RFC 7636 Loopback PKCE)"),
+                    ("linear", "Linear (RFC 7636 Loopback PKCE)"),
+                ):
+                    if prov.startswith(prov_low):
+                        yield Completion(
+                            prov,
+                            start_position=prov_start,
+                            display=prov,
+                            display_meta=desc,
+                        )
             return
 
         if subcmd_low in SUBCOMMANDS:
