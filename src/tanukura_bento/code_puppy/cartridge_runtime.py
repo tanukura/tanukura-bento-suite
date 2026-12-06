@@ -1,0 +1,1515 @@
+"""Live Cartridge Library storage, catalog discovery, and real Boot/Shutdown runtime (`tanukura-bento-suite`).
+
+Connects `tanukura-tui`'s pure `CartridgeSpec` / `ConsoleDeckState` / `EmulatorPanel` to the live
+host machine:
+- Stores blasted `.cart.toml` recipes under `<code_puppy state>/tanukura/cartridges/` (auto-seeding
+  the flagship built-in `SAMURAI-KATANA` 3-tier hybrid coding stack).
+- Reads `tanukura-tensor/tensor.toml` via stdlib `tomllib` to populate model/target pickers in
+  `EMULATOR` without requiring `tanukura_tensor` in this venv.
+- Executes real **Boot** (`tanukura-tensor services ensure` + endpoint health checks) and
+  **Shutdown** (`tanukura-tensor services stop`, local services only) off the UI thread — strictly
+  preserving the warm GB10 TensorFold cluster per `tanukura-tensor/SUMMARY.md`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import threading
+import time
+import tomllib
+import urllib.request
+from pathlib import Path
+
+from tanukura_tui.cartridge import (
+    CartridgeLibrary,
+    CartridgeRole,
+    CartridgeSpec,
+    CheatCode,
+    HostModelAudit,
+    builtin_easel_comfyui,
+    builtin_forma_forge,
+)
+from tanukura_tui.console_deck import ConsoleDeckState
+
+from tanukura_bento.code_puppy.catalog import get_puppy_runtime_state_dir
+from tanukura_bento.code_puppy.telemetry import _api_root, _tensor_toml_candidates
+from tanukura_bento.storage.atomic import atomic_write_text
+
+__all__ = [
+    "activate_cartridge_in_code_puppy",
+    "active_cheat_manifest_path",
+    "audit_cheat_models_across_hosts",
+    "boot_cartridge_async",
+    "cartridge_code_puppy_target",
+    "cartridges_dir",
+    "discover_catalog_models_and_targets",
+    "hotswap_cheat_code_async",
+    "preboot_provision_role",
+    "read_bridge_activity",
+    "read_bridge_perf",
+    "refresh_remote_host_models_async",
+    "reset_bridge_perf",
+    "shared_cartridge_library",
+    "shutdown_cartridge_async",
+    "stage_active_cheat_code",
+    "sync_bridge_repo",
+    "sync_deck_activity",
+    "verify_cheat_code_models",
+]
+
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_LIB_LOCK = threading.Lock()
+_SERVICE_LOCK = threading.Lock()
+_HOST_CACHE_LOCK = threading.Lock()
+_LIBRARY: CartridgeLibrary | None = None
+# Per-host cached model filename sets: host -> (monotonic_ts, reachable, frozenset[lowercase_filename], note)
+_HOST_MODEL_CACHE: dict[str, tuple[float, bool, frozenset[str], str]] = {}
+_HOST_CACHE_TTL_S = 120.0
+_HOST_REFRESH_INFLIGHT: set[str] = set()
+
+_DEFAULT_SPARK_SSH: dict[str, str] = {
+    "spark-a": "hot-stuff-aa24",
+    "spark-b": "stud-muffin-c82a",
+}
+
+_HOST_COMFY_ENDPOINTS: dict[str, str] = {
+    "spire-gpu": "http://127.0.0.1:8189",
+    "spark-a": "http://192.168.1.149:8190",
+    "spark-b": "http://192.168.1.119:8190",
+}
+
+
+def cartridges_dir() -> Path:
+    """`<code_puppy state>/tanukura/cartridges/` — persistent user cartridge library."""
+    return get_puppy_runtime_state_dir() / "tanukura" / "cartridges"
+
+
+def shared_cartridge_library() -> CartridgeLibrary:
+    """Singleton `CartridgeLibrary` shared by the `TTS` Console Deck, `TENSOR` callout, and `EMULATOR` tab."""
+    global _LIBRARY  # noqa: PLW0603
+    with _LIB_LOCK:
+        if _LIBRARY is None:
+            lib = CartridgeLibrary(cartridges_dir())
+            # Seed built-in application cartridges once into the live user library if absent.
+            for built in (builtin_easel_comfyui(), builtin_forma_forge()):
+                if lib.get(built.cart_id) is None:
+                    try:
+                        lib.save(built)
+                    except OSError:
+                        pass
+            _LIBRARY = lib
+        return _LIBRARY
+
+
+def active_cheat_manifest_path() -> Path:
+    """`<code_puppy state>/tanukura/active_cheat_code.json` — machine-readable contract for agents & Sparks."""
+    return get_puppy_runtime_state_dir() / "tanukura" / "active_cheat_code.json"
+
+
+def discover_catalog_models_and_targets() -> tuple[list[str], list[str]]:
+    """Read served model names and hardware targets from `tanukura-tensor/tensor.toml` via `tomllib`."""
+    models: list[str] = []
+    targets: list[str] = []
+    for path in _tensor_toml_candidates():
+        if not path.is_file():
+            continue
+        try:
+            raw = tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for entry in (raw.get("models") or {}).values():
+            if isinstance(entry, dict):
+                served = str(entry.get("served_name") or "").strip()
+                if served and served not in models:
+                    models.append(served)
+        for name, entry in (raw.get("targets") or {}).items():
+            if isinstance(entry, dict) and str(name) not in targets:
+                targets.append(str(name))
+        if models or targets:
+            break
+    return models, targets
+
+
+def _find_tensor_cli() -> str | None:
+    """Locate `tanukura-tensor` CLI in sibling venv or PATH without importing `tanukura_tensor`."""
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        for rel in (
+            Path("tanukura-tensor") / ".venv" / "Scripts" / "tanukura-tensor.exe",
+            Path("tanukura-tensor") / ".venv" / "bin" / "tanukura-tensor",
+        ):
+            candidate = parent / rel
+            if candidate.is_file():
+                return str(candidate)
+    return shutil.which("tanukura-tensor")
+
+
+def _probe_served_models(endpoint: str, *, engine: str = "", timeout: float = 1.2) -> tuple[bool, list[str]]:
+    """Query `/v1/models` and return `(reachable, served_model_ids)` without hitting LM Studio `/health`."""
+    if not endpoint:
+        return False, []
+    root = _api_root(endpoint)
+    try:
+        with _OPENER.open(root + "/v1/models", timeout=timeout) as resp:
+            if 200 <= getattr(resp, "status", 200) < 400:
+                ids: list[str] = []
+                read_fn = getattr(resp, "read", None)
+                if callable(read_fn):
+                    try:
+                        raw = json.loads(read_fn().decode("utf-8", "replace"))
+                        data = raw.get("data") if isinstance(raw, dict) else []
+                        ids = [
+                            str(item.get("id") or "")
+                            for item in (data or [])
+                            if isinstance(item, dict) and item.get("id")
+                        ]
+                    except Exception:  # noqa: BLE001
+                        ids = []
+                return True, ids
+    except Exception:  # noqa: BLE001
+        pass
+    if engine.strip().lower() != "lmstudio" and ":1234" not in root:
+        try:
+            with _OPENER.open(root + "/health", timeout=timeout) as resp:
+                if 200 <= getattr(resp, "status", 200) < 400:
+                    return True, []
+        except Exception:  # noqa: BLE001
+            pass
+    return False, []
+
+
+def _model_matches(wanted: str, served_ids: list[str]) -> bool:
+    """True when `wanted` model is already loaded (exact or trailing name match, case-insensitive)."""
+    w = (wanted or "").strip().lower()
+    if not w:
+        return bool(served_ids)
+    w_short = w.rsplit("/", 1)[-1]
+    for sid in served_ids:
+        s = sid.strip().lower()
+        if s == w or s.rsplit("/", 1)[-1] == w_short:
+            return True
+    return False
+
+
+def _probe_endpoint(endpoint: str, *, engine: str = "", timeout: float = 0.9) -> bool:
+    """Health-check an inference endpoint without triggering LM Studio's `GET /health` error."""
+    ok, _ = _probe_served_models(endpoint, engine=engine, timeout=timeout)
+    return ok
+
+
+def cartridge_code_puppy_target(spec: CartridgeSpec) -> tuple[str, str]:
+    """Return `(model_name, base_url)` Code Puppy should route requests to for `spec`.
+
+    Always uses `openai-chat:` (`OpenAIChatModel` -> `POST /v1/chat/completions`) because local
+    inference servers (tanukura-tensor Bridge, LM Studio, TensorFold, vLLM) serve Chat Completions
+    rather than OpenAI's `/v1/responses` endpoint (`openai:`).
+    """
+    if spec.workflow == "3-tier-hybrid":
+        model_id = (spec.router.bridge_model_id or "tanukura-tensor").strip()
+        return f"openai-chat:{model_id}", (spec.router.bridge_endpoint or "http://127.0.0.1:8766/v1").strip()
+    primary = spec.roles[0] if spec.roles else None
+    if primary is not None and primary.model:
+        return f"openai-chat:{primary.model}", primary.endpoint
+    return "", ""
+
+
+def _register_model_in_config_db(model_name: str, base_url: str, *, db_path: Path | None = None) -> bool:
+    """Ensure `model_name` + `{"base_url": base_url}` exist in Code Puppy's `config.db`."""
+    if not model_name:
+        return False
+    path = db_path if db_path is not None else (Path.home() / ".code_puppy" / "config.db")
+    if not path.is_file():
+        return False
+    try:
+        from pydantic_ai_pax.config.settings_store import SettingsStore
+
+        store = SettingsStore(path)
+        store.add_model(name=model_name)
+        if base_url:
+            existing = store.model_settings(model_name) or {}
+            merged = dict(existing) if isinstance(existing, dict) else {}
+            merged["base_url"] = base_url
+            store.save_model_settings(model_name, merged)
+        return True
+    except Exception:  # noqa: BLE001 - fallback when pydantic_ai_pax isn't in this venv
+        pass
+    try:
+        with sqlite3.connect(path, timeout=2.0) as con:
+            con.execute("INSERT OR IGNORE INTO models (name) VALUES (?)", (model_name,))
+            if base_url:
+                row = con.execute(
+                    "SELECT settings_json FROM model_settings WHERE model = ?",
+                    (model_name,),
+                ).fetchone()
+                merged = json.loads(row[0]) if (row and row[0]) else {}
+                if not isinstance(merged, dict):
+                    merged = {}
+                merged["base_url"] = base_url
+                con.execute(
+                    "INSERT INTO model_settings (model, settings_json) VALUES (?, ?) "
+                    "ON CONFLICT(model) DO UPDATE SET settings_json = excluded.settings_json",
+                    (model_name, json.dumps(merged)),
+                )
+            con.commit()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def activate_cartridge_in_code_puppy(spec: CartridgeSpec, *, db_path: Path | None = None) -> tuple[bool, str]:
+    """Register the cartridge's endpoint in Code Puppy and switch the live session's active model."""
+    model_name, base_url = cartridge_code_puppy_target(spec)
+    if not model_name:
+        return False, ""
+    _register_model_in_config_db(model_name, base_url, db_path=db_path)
+    switched = False
+    try:
+        from tanukura_bento.code_puppy.pax_plugin import dispatch_host_input
+
+        switched = dispatch_host_input(f"/model {model_name}")
+    except Exception:  # noqa: BLE001
+        switched = False
+    return switched, model_name
+
+
+def _tensor_repo_dir() -> Path | None:
+    """Locate sibling `tanukura-tensor/` checkout directory if present."""
+    for path in _tensor_toml_candidates():
+        if path.is_file():
+            return path.parent
+    return None
+
+
+def _active_workspace_dir() -> str:
+    """Resolve the active Code Puppy workspace directory (Pax host workspace or CWD)."""
+    try:
+        from tanukura_bento.code_puppy import pax_plugin
+
+        with pax_plugin._HOSTS_LOCK:
+            for host, _ in pax_plugin._ACTIVE_PAX_HOSTS.values():
+                ws = getattr(host, "workspace", None)
+                if ws:
+                    p = Path(str(ws))
+                    if p.is_dir():
+                        return str(p)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        cwd = Path.cwd()
+        if cwd.is_dir():
+            return str(cwd)
+    except OSError:
+        pass
+    return ""
+
+
+def sync_bridge_repo(bridge_endpoint: str, repo_dir: str | None = None) -> str:
+    """Inform the live `tanukura-tensor` bridge of the active workspace so Sparks compile real repos."""
+    target = (repo_dir or _active_workspace_dir()).strip()
+    if not target or not Path(target).is_dir():
+        return ""
+    tensor_dir = _tensor_repo_dir()
+    if tensor_dir is not None:
+        try:
+            active_file = tensor_dir / "state" / "active_repo.txt"
+            atomic_write_text(active_file, target, encoding="utf-8")
+        except OSError:
+            pass
+    if bridge_endpoint:
+        root = _api_root(bridge_endpoint)
+        try:
+            data = json.dumps({"repo": target}).encode("utf-8")
+            req = urllib.request.Request(
+                root + "/repo",
+                data=data,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with _OPENER.open(req, timeout=1.0):
+                pass
+        except Exception:  # noqa: BLE001
+            pass
+    return target
+
+
+def read_bridge_activity() -> tuple[str, str]:
+    """Read the latest `(route_summary, compile_summary)` from `tanukura-tensor/state/activity.json`."""
+    tensor_dir = _tensor_repo_dir()
+    if tensor_dir is None:
+        return "", ""
+    act_file = tensor_dir / "state" / "activity.json"
+    if not act_file.is_file():
+        return "", ""
+    try:
+        data = json.loads(act_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "", ""
+    if not isinstance(data, dict):
+        return "", ""
+    route_entry = data.get("route") if isinstance(data.get("route"), dict) else {}
+    comp_entry = data.get("compile") if isinstance(data.get("compile"), dict) else {}
+    decision = str(route_entry.get("decision") or "").strip()
+    if decision == "cluster-pack":
+        route_str = "cluster-pack (Sparks → 5060 Ti)"
+    elif decision == "sparks-analyze":
+        route_str = "sparks-analyze (Sparks ⇄ 5060 Ti)"
+    elif decision == "sparks-summarize":
+        route_str = "sparks-summarize (Sparks ⇄ 5060 Ti)"
+    elif decision == "memo":
+        route_str = "memo (cached pack → 5060 Ti)"
+    elif decision:
+        route_str = f"{decision} (5060 Ti)"
+    else:
+        route_str = ""
+
+    compile_str = ""
+    if comp_entry:
+        repo_name = str(comp_entry.get("repo") or "").strip()
+        chunks = comp_entry.get("chunks")
+        status = str(comp_entry.get("status") or "").strip()
+        mode = str(comp_entry.get("mode") or "").strip()
+        parts = [
+            p
+            for p in (
+                repo_name,
+                mode if mode else (f"{chunks} chunks" if chunks else ""),
+                status if status and status != "ok" else "",
+            )
+            if p
+        ]
+        compile_str = " · ".join(parts)
+    return route_str, compile_str
+
+
+def read_bridge_perf() -> dict[str, object]:
+    """Read live + average per-tier and overall Cart tok/s from `tanukura-tensor/state/activity.json`."""
+    tensor_dir = _tensor_repo_dir()
+    if tensor_dir is None:
+        return {}
+    act_file = tensor_dir / "state" / "activity.json"
+    if not act_file.is_file():
+        return {}
+    try:
+        data = json.loads(act_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    perf = data.get("perf") if isinstance(data, dict) else None
+    return perf if isinstance(perf, dict) else {}
+
+
+def reset_bridge_perf(bridge_endpoint: str) -> None:
+    """Reset rolling Cart tok/s counters when booting a fresh cartridge."""
+    if not bridge_endpoint:
+        return
+    root = _api_root(bridge_endpoint)
+    try:
+        req = urllib.request.Request(root + "/perf/reset", data=b"{}", method="POST")
+        with _OPENER.open(req, timeout=0.8):
+            pass
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def sync_deck_activity(deck: ConsoleDeckState | None) -> None:
+    """Refresh live route/compile visibility on the `TENSOR` Console Deck (zero network I/O)."""
+    if deck is None:
+        return
+    route_str, compile_str = read_bridge_activity()
+    if route_str:
+        deck.last_route = route_str
+    if compile_str:
+        deck.last_compile = compile_str
+
+
+def _find_lms_exe() -> str | None:
+    lms = shutil.which("lms")
+    if lms:
+        return lms
+    cand = Path.home() / ".lmstudio" / "bin" / ("lms.exe" if os.name == "nt" else "lms")
+    return str(cand) if cand.is_file() else None
+
+
+def _ensure_lmstudio_server(timeout: float = 10.0) -> bool:
+    """Best-effort `lms server start` when an LM Studio role is offline at cartridge boot."""
+    lms = _find_lms_exe()
+    if not lms:
+        return False
+    creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(
+            [lms, "server", "start"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            creationflags=creation,
+        )
+        return proc.returncode == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _load_tensor_toml_raw() -> dict[str, object]:
+    for path in _tensor_toml_candidates():
+        if not path.is_file():
+            continue
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            continue
+    return {}
+
+
+def _resolve_catalog_model_key(raw: dict[str, object], wanted: str) -> str:
+    """Resolve a served model name (e.g. `prism-ml/bonsai-27b`) to its `tensor.toml` model key if present."""
+    w = (wanted or "").strip().lower()
+    models = raw.get("models")
+    if isinstance(models, dict):
+        for key, entry in models.items():
+            if str(key).lower() == w:
+                return str(key)
+            if isinstance(entry, dict):
+                served = str(entry.get("served_name") or "").strip().lower()
+                if served == w or (served and served.rsplit("/", 1)[-1] == w.rsplit("/", 1)[-1]):
+                    return str(key)
+    return wanted
+
+
+def _lms_loaded_models(timeout: float = 5.0) -> list[dict[str, object]]:
+    """Query `lms ps --json` to inspect live loaded LM Studio models (`parallel`, `contextLength`, `status`)."""
+    lms = _find_lms_exe()
+    if not lms:
+        return []
+    creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(
+            [lms, "ps", "--json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            creationflags=creation,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return []
+        parsed = json.loads(proc.stdout)
+        return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _find_lms_entry(wanted: str, entries: list[dict[str, object]]) -> dict[str, object] | None:
+    w = (wanted or "").strip().lower()
+    if not w:
+        return entries[0] if entries else None
+    w_short = w.rsplit("/", 1)[-1]
+    for item in entries:
+        for field in ("identifier", "modelKey", "path"):
+            val = str(item.get(field) or "").strip().lower()
+            if val and (val == w or val.rsplit("/", 1)[-1] == w_short):
+                return item
+    return None
+
+
+def _ensure_lmstudio_model(
+    role: CartridgeRole, *, reload_if_loaded: bool = False, timeout: float = 90.0
+) -> tuple[bool, str]:
+    """Load (or optimally tune-reload) `role.model` in LM Studio with `--gpu max`, `--parallel`, and `--context-length`."""
+    creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    lms = _find_lms_exe()
+    target_ctx = max(16384, int(role.context_length or 16384))
+    target_par = max(1, int(role.concurrency or 1))
+
+    if lms:
+        if reload_if_loaded:
+            try:
+                subprocess.run(
+                    [lms, "unload", role.model],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=15.0,
+                    check=False,
+                    creationflags=creation,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        argv = [
+            lms,
+            "load",
+            role.model,
+            "--gpu",
+            "max",
+            "--context-length",
+            str(target_ctx),
+            "--parallel",
+            str(target_par),
+            "--identifier",
+            role.model,
+            "-y",
+        ]
+        if "mtp" in (role.model or "").lower():
+            argv.append("--speculative-draft-mtp")
+        try:
+            proc = subprocess.run(
+                argv,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+                creationflags=creation,
+            )
+            if proc.returncode == 0:
+                return True, f"loaded {role.model} (ctx {target_ctx // 1024}k · par {target_par})"
+        except Exception:  # noqa: BLE001
+            pass
+
+    cli = _find_tensor_cli()
+    raw = _load_tensor_toml_raw()
+    model_key = _resolve_catalog_model_key(raw, role.model)
+    if cli and role.target:
+        try:
+            proc = subprocess.run(
+                [
+                    cli,
+                    "load",
+                    role.target,
+                    model_key,
+                    "--context-length",
+                    str(target_ctx),
+                    "--execute",
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+                creationflags=creation,
+            )
+            if proc.returncode == 0:
+                return True, f"loaded {role.model}"
+        except Exception:  # noqa: BLE001
+            pass
+    return False, "lms load failed"
+
+
+def _start_tensorfold_cluster(role: CartridgeRole) -> tuple[bool, str]:
+    """Launch TensorFold TP2 on the Sparks head node via `[engines.tensorfold]` in `tensor.toml`."""
+    raw = _load_tensor_toml_raw()
+    engines = raw.get("engines") if isinstance(raw.get("engines"), dict) else {}
+    tf_cfg = engines.get("tensorfold") if isinstance(engines, dict) else None
+    targets = raw.get("targets") if isinstance(raw.get("targets"), dict) else {}
+
+    head_ssh = ""
+    start_cmd = ""
+    timeout_s = 300.0
+    if isinstance(tf_cfg, dict):
+        head_name = str(tf_cfg.get("head") or "spark-a")
+        start_cmd = str(tf_cfg.get("start_cmd") or "").strip()
+        timeout_s = min(600.0, max(60.0, float(tf_cfg.get("ready_timeout_s") or 300.0)))
+        head_entry = targets.get(head_name) if isinstance(targets, dict) else None
+        if isinstance(head_entry, dict):
+            head_ssh = str(head_entry.get("ssh") or "").strip()
+
+    if not head_ssh or not start_cmd:
+        return _run_tensor_cli_swap(role, timeout=timeout_s)
+
+    ssh_bin = shutil.which("ssh")
+    if not ssh_bin:
+        return False, "ssh not found"
+    creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(
+            [ssh_bin, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", head_ssh, start_cmd],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+            creationflags=creation,
+        )
+        if proc.returncode == 0:
+            return True, f"{role.model} live on {role.target}"
+        lines = (proc.stderr or proc.stdout or "").strip().splitlines()
+        return False, (lines[-1][:64] if lines else f"start.sh rc={proc.returncode}")
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)[:64]
+
+
+def _find_easel_repo() -> Path | None:
+    """Locate sibling `tanukura-easel/` checkout next to `tanukura-bento-suite`."""
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        cand = parent / "tanukura-easel"
+        if (cand / "easel.toml").is_file() or (cand / "scripts" / "comfyui.ps1").is_file():
+            return cand
+    return None
+
+
+def _easel_comfyui_dir() -> Path | None:
+    """Read `[comfyui] dir` from `tanukura-easel/easel.toml` (single source of truth)."""
+    candidates: list[Path] = []
+    env_cfg = (os.environ.get("TANUKURA_EASEL_CONFIG") or "").strip()
+    if env_cfg:
+        candidates.append(Path(env_cfg))
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        candidates.append(Path(local_app) / "Tanukura" / "easel" / "easel.toml")
+    repo = _find_easel_repo()
+    if repo is not None:
+        candidates.append(repo / "easel.toml")
+    for cfg_path in candidates:
+        if not cfg_path.is_file():
+            continue
+        try:
+            raw = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        c_dir = str((raw.get("comfyui") or {}).get("dir") or "").strip()
+        if c_dir:
+            p = Path(c_dir)
+            if p.is_dir():
+                return p
+    return None
+
+
+def _probe_comfyui(endpoint: str, *, timeout: float = 1.5) -> tuple[bool, dict[str, object]]:
+    """Probe a ComfyUI instance via `GET /system_stats`."""
+    if not endpoint:
+        return False, {}
+    root = endpoint.rstrip("/")
+    try:
+        with _OPENER.open(root + "/system_stats", timeout=timeout) as resp:
+            if 200 <= getattr(resp, "status", 200) < 400:
+                read_fn = getattr(resp, "read", None)
+                if callable(read_fn):
+                    try:
+                        data = json.loads(read_fn().decode("utf-8", "replace"))
+                        if isinstance(data, dict):
+                            return True, data
+                    except Exception:  # noqa: BLE001
+                        pass
+                return True, {}
+    except Exception:  # noqa: BLE001
+        pass
+    return False, {}
+
+
+def _unload_all_lmstudio(timeout: float = 15.0) -> bool:
+    """Free RTX 5060 Ti VRAM held by LM Studio before booting the ComfyUI GPU worker."""
+    lms = _find_lms_exe()
+    if not lms:
+        return False
+    creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(
+            [lms, "unload", "--all"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            creationflags=creation,
+        )
+        return proc.returncode == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _free_comfyui_vram(endpoint: str, *, timeout: float = 3.0) -> None:
+    """Ask a running ComfyUI worker to unload models and free CUDA memory before shutdown."""
+    if not endpoint:
+        return
+    root = endpoint.rstrip("/")
+    try:
+        req = urllib.request.Request(
+            root + "/free",
+            data=json.dumps({"unload_models": True, "free_memory": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with _OPENER.open(req, timeout=timeout):
+            pass
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _run_easel_comfyui(command: str, easel_role: str, *, timeout: float = 120.0) -> tuple[bool, str]:
+    """Start or stop a ComfyUI role (`server` or `worker`) via `tanukura-easel/scripts/comfyui.ps1`."""
+    repo = _find_easel_repo()
+    if repo is None:
+        return False, "tanukura-easel repo not found"
+    script = repo / "scripts" / "comfyui.ps1"
+    if not script.is_file():
+        return False, "comfyui.ps1 not found"
+    ps = shutil.which("powershell") or shutil.which("pwsh")
+    if not ps:
+        return False, "powershell not found"
+    creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(
+            [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), command, "-Role", easel_role],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            creationflags=creation,
+        )
+        if proc.returncode == 0:
+            return True, f"comfyui {easel_role} {command} ok"
+        lines = (proc.stderr or proc.stdout or "").strip().splitlines()
+        return False, (lines[-1][:64] if lines else f"comfyui.ps1 rc={proc.returncode}")
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)[:64]
+
+
+def _vault_model_roots() -> list[Path]:
+    """Candidate shared model vaults (e.g. `F:\\MODELS`) checked alongside `<comfyui>/models`."""
+    roots: list[Path] = []
+    env_vault = (os.environ.get("TANUKURA_MODEL_VAULT") or "").strip()
+    if env_vault:
+        p = Path(env_vault)
+        if p.is_dir():
+            roots.append(p)
+    default_vault = Path(r"F:\MODELS")
+    if default_vault.is_dir() and default_vault not in roots:
+        roots.append(default_vault)
+    return roots
+
+
+def verify_cheat_code_models(
+    cheat: CheatCode | None,
+    *,
+    comfyui_dir: Path | None = None,
+    vault_roots: list[Path] | None = None,
+) -> tuple[int, int, list[str]]:
+    """Verify every model declared by a ROM Genie `CheatCode` exists in `<comfyui>/models` or local Model Vault."""
+    if cheat is None or not cheat.models:
+        return 0, 0, []
+    root = comfyui_dir if comfyui_dir is not None else _easel_comfyui_dir()
+    models_root = (root / "models") if root is not None else None
+    vaults = vault_roots if vault_roots is not None else _vault_model_roots()
+
+    # Build a fast filename lookup across known vault subfolders if needed.
+    vault_names: set[str] = set()
+    for v_root in vaults:
+        if not v_root.is_dir():
+            continue
+        for sub in (v_root, *(d for d in v_root.iterdir() if d.is_dir())):
+            try:
+                for item in sub.iterdir():
+                    if item.is_file() and item.stat().st_size > 0:
+                        vault_names.add(item.name.lower())
+                    elif item.is_dir():
+                        for nested in item.iterdir():
+                            if nested.is_file() and nested.stat().st_size > 0:
+                                vault_names.add(nested.name.lower())
+            except OSError:
+                continue
+
+    present = 0
+    missing: list[str] = []
+    for dep in cheat.models:
+        found = False
+        if models_root is not None:
+            cand = models_root / Path(dep.rel_path)
+            if cand.is_file() and cand.stat().st_size > 0:
+                found = True
+        if not found and dep.name.lower() in vault_names:
+            found = True
+        if found:
+            present += 1
+        else:
+            missing.append(dep.name)
+    return present, len(cheat.models), missing
+
+
+def _spark_ssh_host(target_name: str) -> str:
+    """Resolve `spark-a` / `spark-b` SSH hostname from `tensor.toml` (falling back to NVIDIA Sync aliases)."""
+    raw = _load_tensor_toml_raw()
+    targets = raw.get("targets") if isinstance(raw.get("targets"), dict) else {}
+    entry = targets.get(target_name) if isinstance(targets, dict) else None
+    if isinstance(entry, dict):
+        ssh_val = str(entry.get("ssh") or "").strip()
+        if ssh_val:
+            return ssh_val
+    return _DEFAULT_SPARK_SSH.get(target_name, "")
+
+
+def _probe_remote_host_models_sync(host: str, *, timeout: float = 8.0) -> tuple[bool, frozenset[str], str]:
+    """Run a fast single SSH scan of model weights on a Spark (`~/models`, `~/ComfyUI/models`, `~/ComfyData/models`)."""
+    ssh_target = _spark_ssh_host(host)
+    ssh_bin = shutil.which("ssh")
+    if not ssh_target or not ssh_bin:
+        return False, frozenset(), "ssh target unconfigured"
+    creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    cmd = (
+        "find ~/models ~/ComfyUI/models ~/ComfyData/models ~/.cache/huggingface/hub "
+        "-maxdepth 5 -type f \\( -name '*.safetensors' -o -name '*.ckpt' -o -name '*.gguf' -o -name '*.pt' -o -name '*.onnx' \\) "
+        "2>/dev/null | xargs -r -n1 basename"
+    )
+    try:
+        proc = subprocess.run(
+            [ssh_bin, "-o", "BatchMode=yes", "-o", "ConnectTimeout=4", ssh_target, cmd],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            creationflags=creation,
+        )
+        if proc.returncode != 0 and not proc.stdout.strip():
+            err = (proc.stderr or "").strip().splitlines()
+            return False, frozenset(), (err[-1][:48] if err else f"ssh rc={proc.returncode}")
+        names = frozenset(line.strip().lower() for line in proc.stdout.splitlines() if line.strip())
+        return True, names, f"{len(names)} files indexed"
+    except Exception as exc:  # noqa: BLE001
+        return False, frozenset(), str(exc)[:48]
+
+
+def refresh_remote_host_models_async(hosts: tuple[str, ...] = ("spark-a", "spark-b"), *, force: bool = True) -> None:
+    """Asynchronously refresh remote Spark model inventories off the UI thread (never pauses TUI)."""
+    now = time.monotonic()
+    to_scan: list[str] = []
+    with _HOST_CACHE_LOCK:
+        for host in hosts:
+            if host in _HOST_REFRESH_INFLIGHT:
+                continue
+            cached = _HOST_MODEL_CACHE.get(host)
+            if force or cached is None or (now - cached[0]) > _HOST_CACHE_TTL_S:
+                _HOST_REFRESH_INFLIGHT.add(host)
+                to_scan.append(host)
+    if not to_scan:
+        return
+
+    def _worker() -> None:
+        for host in to_scan:
+            try:
+                ok, names, note = _probe_remote_host_models_sync(host)
+                with _HOST_CACHE_LOCK:
+                    _HOST_MODEL_CACHE[host] = (time.monotonic(), ok, names, note)
+            finally:
+                with _HOST_CACHE_LOCK:
+                    _HOST_REFRESH_INFLIGHT.discard(host)
+
+    threading.Thread(target=_worker, name="tanukura-host-model-audit", daemon=True).start()
+
+
+def _model_dep_matches_inventory(dep_name: str, inventory: set[str] | frozenset[str]) -> bool:
+    """True when exact filename OR recognizable stem token (for high-level index names like `Wan 2.2`) is present."""
+    needle = dep_name.strip().lower()
+    if not needle:
+        return True
+    if needle in inventory:
+        return True
+    # High-level template index entries sometimes list family names (e.g. "Z-Image-Turbo"); match normalized stem.
+    if "." not in needle:
+        norm = needle.replace(" ", "_").replace("-", "_")
+        tokens = [t for t in norm.split("_") if len(t) >= 2]
+        if tokens and any(all(tok in fn.replace("-", "_") for tok in tokens[:2]) for fn in inventory):
+            return True
+    return False
+
+
+def _models_for_host_under_placement(cheat: CheatCode, host: str) -> list[str]:
+    """Determine which of `cheat.models` belong on `host` according to `cheat.placement` component split."""
+    plc = cheat.placement
+    if plc.mode in ("local-5060ti", "spark-a", "spark-b", "sparks-tp"):
+        return [m.name for m in cheat.models if m.name]
+
+    assigned: list[str] = []
+    for dep in cheat.models:
+        d = dep.directory.lower()
+        if d in ("text_encoders", "clip", "clip_vision"):
+            owner = plc.encoder_host
+        elif d in ("vae", "background_removal", "controlnet", "upscale_models", "geometry_estimation"):
+            owner = plc.aux_host
+        else:
+            owner = plc.diffusion_host
+        if owner == host or (owner == "spark-tp2" and host in ("spark-a", "spark-b")):
+            assigned.append(dep.name)
+    # Fallback: if all models landed on one side, still report empty cleanly for non-owner hosts
+    return assigned
+
+
+def audit_cheat_models_across_hosts(
+    spec: CartridgeSpec,
+    cheat: CheatCode | None = None,
+    *,
+    comfyui_dir: Path | None = None,
+    vault_roots: list[Path] | None = None,
+    remote_inventories: dict[str, tuple[bool, frozenset[str], str]] | None = None,
+) -> tuple[HostModelAudit, ...]:
+    """Audit required models across EVERY VRAM host assigned by `cheat.placement` (`5060 Ti`, `spark-a`, `spark-b`).
+
+    Never blocks the TUI: reads local `<comfyui>/models` + `F:\\MODELS` fast and uses cached Spark
+    inventories (triggering a background refresh when stale).
+    """
+    active = cheat if cheat is not None else spec.active_cheat
+    if active is None:
+        return ()
+
+    audits: list[HostModelAudit] = []
+    stale_remote: list[str] = []
+    now = time.monotonic()
+
+    for host in active.placement.target_hosts:
+        needed = _models_for_host_under_placement(active, host)
+        if not needed:
+            audits.append(HostModelAudit(host=host, present=0, total=0, missing=(), reachable=True))
+            continue
+
+        if host == "spire-gpu":
+            # Build local inventory from `<comfyui>/models` + Model Vault (`F:\MODELS`)
+            root = comfyui_dir if comfyui_dir is not None else _easel_comfyui_dir()
+            local_names: set[str] = set()
+            if root is not None and (root / "models").is_dir():
+                for sub in (root / "models").iterdir():
+                    if sub.is_dir():
+                        try:
+                            for f in sub.iterdir():
+                                if f.is_file() and f.stat().st_size > 0:
+                                    local_names.add(f.name.lower())
+                        except OSError:
+                            continue
+            for v_root in (vault_roots if vault_roots is not None else _vault_model_roots()):
+                if not v_root.is_dir():
+                    continue
+                for sub in (v_root, *(d for d in v_root.iterdir() if d.is_dir())):
+                    try:
+                        for item in sub.iterdir():
+                            if item.is_file() and item.stat().st_size > 0:
+                                local_names.add(item.name.lower())
+                            elif item.is_dir():
+                                for nested in item.iterdir():
+                                    if nested.is_file() and nested.stat().st_size > 0:
+                                        local_names.add(nested.name.lower())
+                    except OSError:
+                        continue
+            missing = tuple(n for n in needed if not _model_dep_matches_inventory(n, local_names))
+            audits.append(
+                HostModelAudit(
+                    host=host,
+                    present=len(needed) - len(missing),
+                    total=len(needed),
+                    missing=missing,
+                    reachable=True,
+                )
+            )
+        else:
+            if remote_inventories is not None and host in remote_inventories:
+                reachable, inv, note = remote_inventories[host]
+            else:
+                with _HOST_CACHE_LOCK:
+                    entry = _HOST_MODEL_CACHE.get(host)
+                if entry is None:
+                    stale_remote.append(host)
+                    audits.append(
+                        HostModelAudit(
+                            host=host,
+                            present=0,
+                            total=len(needed),
+                            missing=tuple(needed),
+                            reachable=True,
+                            note="scanning…",
+                        )
+                    )
+                    continue
+                ts, reachable, inv, note = entry
+                if (now - ts) > _HOST_CACHE_TTL_S:
+                    stale_remote.append(host)
+            if not reachable:
+                audits.append(
+                    HostModelAudit(
+                        host=host,
+                        present=0,
+                        total=len(needed),
+                        missing=tuple(needed),
+                        reachable=False,
+                        note=note,
+                    )
+                )
+            else:
+                missing = tuple(n for n in needed if not _model_dep_matches_inventory(n, inv))
+                audits.append(
+                    HostModelAudit(
+                        host=host,
+                        present=len(needed) - len(missing),
+                        total=len(needed),
+                        missing=missing,
+                        reachable=True,
+                        note=note,
+                    )
+                )
+
+    if stale_remote and remote_inventories is None:
+        refresh_remote_host_models_async(tuple(stale_remote), force=False)
+    return tuple(audits)
+
+
+def stage_active_cheat_code(
+    spec: CartridgeSpec,
+    cheat: CheatCode | None = None,
+    *,
+    manifest_path: Path | None = None,
+    comfyui_dir: Path | None = None,
+    remote_inventories: dict[str, tuple[bool, frozenset[str], str]] | None = None,
+) -> dict[str, object]:
+    """Persist the active Cartridge + ROM Genie Cheat Code + multi-host Spark/5060 Ti placement + local API/MCP contract."""
+    active = cheat if cheat is not None else spec.active_cheat
+    audits = audit_cheat_models_across_hosts(
+        spec,
+        active,
+        comfyui_dir=comfyui_dir,
+        remote_inventories=remote_inventories,
+    )
+    present = sum(a.present for a in audits)
+    total = sum(a.total for a in audits)
+    missing: list[str] = []
+    warnings: list[str] = []
+    for a in audits:
+        for m in a.missing:
+            if m not in missing:
+                missing.append(m)
+        if a.has_warning:
+            warnings.append(a.summary_line())
+
+    missing_custom_nodes: list[str] = []
+    if active is not None and active.custom_nodes and spec.application == "comfyui":
+        c_dir = comfyui_dir if comfyui_dir is not None else _easel_comfyui_dir()
+        cn_root = (c_dir / "custom_nodes") if c_dir is not None else None
+        existing_cn = {p.name.lower() for p in cn_root.iterdir()} if (cn_root and cn_root.is_dir()) else set()
+        for pkg in active.custom_nodes:
+            if pkg.lower() not in existing_cn:
+                missing_custom_nodes.append(pkg)
+
+    payload: dict[str, object] = {
+        "cart_id": spec.cart_id,
+        "cart_name": spec.name,
+        "workflow": spec.workflow,
+        "application": spec.application,
+        "cheat_code": None,
+        "models_present": present,
+        "models_total": total,
+        "missing_models": missing,
+        "missing_custom_nodes": missing_custom_nodes,
+        "warnings": warnings,
+        "host_audits": [
+            {
+                "host": a.host,
+                "reachable": a.reachable,
+                "present": a.present,
+                "total": a.total,
+                "missing": list(a.missing),
+                "warning": a.summary_line() if a.has_warning else "",
+            }
+            for a in audits
+        ],
+        "host_endpoints": dict(_HOST_COMFY_ENDPOINTS),
+    }
+    if active is not None:
+        ai = active.agent_interface
+        plc = active.placement
+        payload["cheat_code"] = {
+            "code": active.code,
+            "name": active.name,
+            "group": active.group,
+            "template_id": active.template_id,
+            "template_url": active.template_url,
+            "description": active.description,
+            "size_gb": active.size_gb,
+            "models": [
+                {"name": m.name, "directory": m.directory, "rel_path": m.rel_path, "url": m.url, "size_gb": m.size_gb}
+                for m in active.models
+            ],
+            "custom_nodes": list(active.custom_nodes),
+            "node_types": list(active.node_types),
+            "node_count": active.node_count,
+            "link_count": active.link_count,
+            "min_app_version": active.min_app_version,
+            "settings": dict(active.settings),
+            "placement": {
+                "mode": plc.mode,
+                "label": plc.label,
+                "diffusion_host": plc.diffusion_host,
+                "encoder_host": plc.encoder_host,
+                "aux_host": plc.aux_host,
+                "target_hosts": list(plc.target_hosts),
+                "role_map": plc.role_map_summary(),
+                "spark_env_vars": plc.spark_env_vars(),
+                "spark_cli_flags": list(plc.spark_cli_flags()),
+            },
+            "agent_interface": {
+                "protocol": ai.protocol,
+                "scope": ai.scope,
+                "api_base": ai.api_base,
+                "endpoints": list(ai.endpoints),
+                "mcp_command": ai.mcp_command,
+                "mcp_url": ai.mcp_url,
+                "auth_mode": ai.auth_mode,
+                "callers": ai.callers,
+                "docs": list(ai.docs),
+            },
+        }
+
+    dest = manifest_path if manifest_path is not None else active_cheat_manifest_path()
+    try:
+        atomic_write_text(dest, json.dumps(payload, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+    return payload
+
+
+def _verify_comfyui_models(
+    role: CartridgeRole,
+    *,
+    spec: CartridgeSpec | None = None,
+    comfyui_dir: Path | None = None,
+) -> tuple[int, int, list[str]]:
+    """Verify required models for the active ROM Genie Cheat Code (or role `required_models` fallback)."""
+    if spec is not None and spec.active_cheat is not None and spec.active_cheat.models:
+        return verify_cheat_code_models(spec.active_cheat, comfyui_dir=comfyui_dir)
+    extras = dict(role.extra_params)
+    req_raw = extras.get("required_models", "")
+    required = [m.strip() for m in req_raw.split(",") if m.strip()]
+    if not required:
+        return 0, 0, []
+    root = comfyui_dir if comfyui_dir is not None else _easel_comfyui_dir()
+    if root is None:
+        return 0, len(required), required
+    models_root = root / "models"
+    missing: list[str] = []
+    present = 0
+    for rel in required:
+        p = models_root / Path(rel)
+        if p.is_file() and p.stat().st_size > 0:
+            present += 1
+        else:
+            missing.append(Path(rel).name)
+    return present, len(required), missing
+
+
+def _run_tensor_cli_swap(role: CartridgeRole, *, timeout: float = 300.0) -> tuple[bool, str]:
+    """Launch a remote model on Sparks via `tanukura-tensor swap <target> <model> --execute`."""
+    cli = _find_tensor_cli()
+    if not cli:
+        return False, "tanukura-tensor CLI not found"
+    raw = _load_tensor_toml_raw()
+    model_key = _resolve_catalog_model_key(raw, role.model)
+    creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(
+            [
+                cli,
+                "swap",
+                role.target,
+                model_key,
+                "--context-length",
+                str(max(4096, int(role.context_length or 32768))),
+                "--execute",
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            creationflags=creation,
+            env={**os.environ},
+        )
+        if proc.returncode == 0:
+            return True, f"{role.model} live on {role.target}"
+        lines = (proc.stderr or proc.stdout or "").strip().splitlines()
+        return False, (lines[-1][:64] if lines else f"swap rc={proc.returncode}")
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)[:64]
+
+
+def preboot_provision_role(
+    role: CartridgeRole,
+    spec: CartridgeSpec,
+    deck: ConsoleDeckState | None = None,
+) -> tuple[bool, str]:
+    """Pre-boot health check + real provisioning for one Cartridge role.
+
+    - If the endpoint is already reachable AND serving `role.model`, leaves it warm and returns immediately.
+    - If offline (or missing `role.model`), actually launches the engine & loads the blasted model:
+      - `lmstudio`: `lms server start` + `tanukura-tensor load` / `lms load`
+      - `tensorfold`: SSH head `start_cmd` (`~/dsv41/start.sh`) to bring up both Sparks in TP2
+      - `vllm`: `tanukura-tensor swap <target> <model> --execute`
+    """
+    if not role.endpoint:
+        return False, "no endpoint configured"
+
+    eng = role.engine.strip().lower()
+
+    def _status(msg: str) -> None:
+        if deck is not None and deck.inserted is not None and deck.inserted.cart_id == spec.cart_id:
+            deck.set_boot_result(False, "ready", msg)
+
+    if eng == "forma":
+        extras = dict(role.extra_params)
+        cli_bin = extras.get("cli_bin", "")
+        if cli_bin and Path(cli_bin).is_file():
+            return True, "forma native CLI + MCP ready"
+        up, _ = _probe_served_models(role.endpoint, engine="forma", timeout=1.0)
+        return (True, "forma-server live") if up else (True, "forma CPU/MCP ready")
+
+    if eng == "comfyui":
+        extras = dict(role.extra_params)
+        easel_role = (extras.get("easel_role") or role.role or "server").strip().lower()
+        if easel_role not in ("server", "worker"):
+            easel_role = "worker" if "8189" in role.endpoint else "server"
+        if extras.get("unload_local_llm", "").lower() == "true":
+            _status("PRE-BOOT · freeing RTX 5060 Ti VRAM (unloading local LLM)…")
+            _unload_all_lmstudio()
+
+        up, _stats = _probe_comfyui(role.endpoint, timeout=1.5)
+        if not up:
+            _status(f"PRE-BOOT · launching ComfyUI {easel_role} ({role.endpoint})…")
+            ok_launch, note_launch = _run_easel_comfyui("start", easel_role)
+            up, _stats = _probe_comfyui(role.endpoint, timeout=3.0)
+            if not up:
+                return False, note_launch or f"comfyui {easel_role} unreachable"
+
+        present, total, missing = _verify_comfyui_models(role, spec=spec)
+        cheat = spec.active_cheat
+        cheat_tag = f" · {cheat.code}" if cheat is not None else ""
+        if total > 0:
+            if missing:
+                return True, f"{present}/{total} models (missing: {missing[0]}){cheat_tag}"
+            return True, f"{present}/{total} models{cheat_tag}"
+        return True, f"comfyui {easel_role} live{cheat_tag}"
+
+    reachable, served = _probe_served_models(role.endpoint, engine=eng, timeout=1.5)
+
+    if reachable and _model_matches(role.model, served):
+        # For LM Studio, verify live `--parallel` matches the cartridge's concurrency (e.g. par=1 for
+        # zero-stutter ITL on RTX 5060 Ti). If idle and suboptimal, self-tune automatically!
+        if eng == "lmstudio":
+            loaded = _find_lms_entry(role.model, _lms_loaded_models())
+            want_par = max(1, int(role.concurrency or 1))
+            if (
+                loaded is not None
+                and str(loaded.get("status") or "").lower() == "idle"
+                and int(loaded.get("parallel") or want_par) != want_par
+            ):
+                # Preserve at least the currently loaded context length (capped at 32k) while tightening parallel!
+                cur_ctx = int(loaded.get("contextLength") or 0)
+                eff_ctx = max(int(role.context_length or 16384), min(cur_ctx, 32768))
+                tuned_role = CartridgeRole(**{**role.__dict__, "context_length": eff_ctx})
+                _status(f"PRE-BOOT · tuning {role.model} (par {want_par} · ctx {eff_ctx // 1024}k)…")
+                ok_tune, note_tune = _ensure_lmstudio_model(tuned_role, reload_if_loaded=True)
+                if ok_tune:
+                    return True, note_tune
+        return True, "already warm"
+
+    if eng == "lmstudio":
+        if not reachable:
+            _status(f"PRE-BOOT · starting LM Studio for {role.model}…")
+            _ensure_lmstudio_server()
+            reachable, served = _probe_served_models(role.endpoint, engine=eng, timeout=2.0)
+        if reachable and _model_matches(role.model, served):
+            return True, "lmstudio started"
+        if reachable:
+            _status(f"PRE-BOOT · loading {role.model} on {role.target or 'local GPU'}…")
+            ok_load, note = _ensure_lmstudio_model(role)
+            reachable, served = _probe_served_models(role.endpoint, engine=eng, timeout=2.5)
+            if reachable and _model_matches(role.model, served):
+                return True, note
+            return reachable, note
+        return False, "LM Studio unreachable"
+
+    # Remote cluster roles (`tensorfold` / `vllm`):
+    # If a *different* model is currently warm and the cartridge explicitly guards warm clusters, don't stomp it.
+    if reachable and served and not _model_matches(role.model, served) and spec.safety.preserve_warm_cluster:
+        return False, f"warm cluster serving {served[0]} (guard on)"
+
+    if eng == "tensorfold":
+        _status(f"PRE-BOOT · launching {role.model} TP on {role.target or 'sparks'}…")
+        ok_start, note = _start_tensorfold_cluster(role)
+        reachable, served = _probe_served_models(role.endpoint, engine=eng, timeout=3.0)
+        if reachable and (not role.model or _model_matches(role.model, served) or ok_start):
+            return True, note
+        return False, note
+
+    if eng == "vllm":
+        _status(f"PRE-BOOT · launching {role.model} on {role.target or 'cluster'} (vllm)…")
+        ok_swap, note = _run_tensor_cli_swap(role)
+        reachable, served = _probe_served_models(role.endpoint, engine=eng, timeout=3.0)
+        if reachable and (not role.model or _model_matches(role.model, served) or ok_swap):
+            return True, note
+        return False, note
+
+    return reachable, "endpoint reachable" if reachable else "endpoint unreachable"
+
+
+def _run_tensor_services(*subargs: str, timeout: float = 15.0) -> tuple[bool, str]:
+    cli = _find_tensor_cli()
+    if not cli:
+        return False, "tanukura-tensor CLI not found"
+    creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(
+            [cli, "services", *subargs],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            creationflags=creation,
+            env={**os.environ},
+        )
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)
+    out = (proc.stdout or proc.stderr or "").strip().splitlines()
+    summary = out[-1][:64] if out else f"services {' '.join(subargs)} rc={proc.returncode}"
+    return proc.returncode == 0, summary
+
+
+def boot_cartridge_async(spec: CartridgeSpec, deck: ConsoleDeckState) -> None:
+    """Real live pre-boot check + auto-launch + boot on a serialized daemon thread (never blocks UI)."""
+
+    def _worker() -> None:
+        with _SERVICE_LOCK:
+            if deck.inserted is None or deck.inserted.cart_id != spec.cart_id:
+                return  # cartridge was ejected or swapped while waiting for prior shutdown
+
+            deck.set_boot_result(False, "ready", f"PRE-BOOT · verifying {spec.name} stack…")
+
+            # 1. Pre-boot health check + auto-provision EVERY role declared in the cartridge!
+            #    If Sparks TP or LM Studio is offline / missing its blasted model, actually launch it.
+            role_checks: list[tuple[str, bool, str]] = []
+            for role in spec.roles:
+                if deck.inserted is None or deck.inserted.cart_id != spec.cart_id:
+                    return
+                if role.endpoint:
+                    ok, note = preboot_provision_role(role, spec, deck)
+                    role_checks.append((role.target or role.role, ok, note))
+
+            if deck.inserted is None or deck.inserted.cart_id != spec.cart_id:
+                return
+
+            # 2. Ensure local bridge/status services in `--persistent --heal` mode so stale/orphaned
+            #    bridge PIDs are automatically replaced with the latest code and never idle-reaped.
+            svc_ok = True
+            svc_note = ""
+            if spec.workflow == "3-tier-hybrid":
+                deck.set_boot_result(False, "ready", f"PRE-BOOT · starting/healing bridge for {spec.name}…")
+                svc_ok, svc_note = _run_tensor_services("ensure", "--persistent", "--heal")
+
+            bridge_ok = True
+            if spec.workflow == "3-tier-hybrid" and spec.router.bridge_endpoint:
+                bridge_ok = _probe_endpoint(spec.router.bridge_endpoint, engine="bridge")
+                if not bridge_ok and svc_ok:
+                    bridge_ok = _probe_endpoint(spec.router.bridge_endpoint, engine="bridge", timeout=1.5)
+
+            if deck.inserted is None or deck.inserted.cart_id != spec.cart_id:
+                return
+
+            alive = [name for name, ok, _ in role_checks if ok]
+            dead = [(name, note) for name, ok, note in role_checks if not ok]
+
+            # 3. Stage the active ROM Genie Cheat Code + multi-host VRAM audit + local API/MCP contract.
+            staged = stage_active_cheat_code(spec, spec.active_cheat)
+            raw_warns = staged.get("warnings")
+            deck.host_warnings = tuple(str(w) for w in raw_warns) if isinstance(raw_warns, list) else ()
+
+            # 4. Sync active workspace repo to the Bridge + reset Cart tok/s counters + route Code Puppy.
+            is_comfy = spec.application == "comfyui"
+            if spec.workflow == "3-tier-hybrid" and bridge_ok:
+                sync_bridge_repo(spec.router.bridge_endpoint)
+                reset_bridge_perf(spec.router.bridge_endpoint)
+                activate_cartridge_in_code_puppy(spec)
+            elif spec.workflow != "3-tier-hybrid" and not is_comfy and alive:
+                activate_cartridge_in_code_puppy(spec)
+
+            if role_checks and not dead and bridge_ok:
+                if is_comfy:
+                    model_note = next((n for _, ok, n in role_checks if ok and "models" in n), "")
+                    suffix = f" · {model_note}" if model_note else ""
+                    deck.set_boot_result(True, "ok", f"{spec.name} ONLINE · :8188 + :8189{suffix}")
+                else:
+                    deck.set_boot_result(True, "ok", f"{spec.name} ONLINE · {' + '.join(alive)}")
+            elif (spec.workflow == "3-tier-hybrid" and bridge_ok) or (spec.workflow != "3-tier-hybrid" and alive):
+                dead_str = ", ".join(f"{n} ({m})" if m else n for n, m in dead)
+                miss = f" · waiting: {dead_str}" if dead_str else (f" · {svc_note}" if svc_note and not svc_ok else "")
+                deck.set_boot_result(True, "warn", f"{spec.name} ONLINE (degraded){miss}")
+            else:
+                dead_str = ", ".join(f"{n} ({m})" if m else n for n, m in dead)
+                reason = svc_note or (f"failed: {dead_str}" if dead_str else "bridge not reachable")
+                deck.set_boot_result(False, "crit", f"{spec.name} boot failed · {reason}")
+
+    threading.Thread(target=_worker, name="tanukura-cart-boot", daemon=True).start()
+
+
+def hotswap_cheat_code_async(spec: CartridgeSpec, cheat: CheatCode, deck: ConsoleDeckState) -> None:
+    """Live hot-swap a ROM Genie Cheat Code on a booted cartridge without restarting the host app.
+
+    - For `application == "comfyui"`: flushes the previous template's weights from the RTX 5060 Ti
+      CUDA worker via `POST /free` (`unload_models=true, free_memory=true`), verifies the new
+      Cheat Code's model/custom-node dependencies, and writes the updated local API/MCP manifest
+      without restarting `:8188` or `:8189`.
+    - For `forma` / LLM carts: updates `active_cheat_code.json` immediately while strictly leaving
+      warm GB10 Sparks untouched.
+    """
+
+    def _worker() -> None:
+        with _SERVICE_LOCK:
+            if deck.inserted is None or deck.inserted.cart_id != spec.cart_id:
+                return
+            if spec.application == "comfyui":
+                for role in spec.roles:
+                    if role.engine == "comfyui":
+                        extras = dict(role.extra_params)
+                        easel_role = (extras.get("easel_role") or role.role or "").strip().lower()
+                        if easel_role == "worker" or "8189" in role.endpoint:
+                            _free_comfyui_vram(role.endpoint)
+            staged = stage_active_cheat_code(spec, cheat)
+            raw_warns = staged.get("warnings")
+            deck.host_warnings = tuple(str(w) for w in raw_warns) if isinstance(raw_warns, list) else ()
+            present = int(staged.get("models_present") or 0)
+            total = int(staged.get("models_total") or 0)
+            if deck.host_warnings:
+                deck.set_boot_result(True, "warn", f"HOT-SWAP {cheat.code} · {deck.host_warnings[0]}")
+            elif total > 0:
+                deck.set_boot_result(
+                    True,
+                    "ok",
+                    f"HOT-SWAP ✓ {cheat.code} · {cheat.name} [{cheat.placement.label}] ({present}/{total} models)",
+                )
+            else:
+                deck.set_boot_result(True, "ok", f"HOT-SWAP ✓ {cheat.code} · {cheat.name} [{cheat.placement.label}]")
+
+    threading.Thread(target=_worker, name="tanukura-cheat-swap", daemon=True).start()
+
+
+def shutdown_cartridge_async(spec: CartridgeSpec, deck: ConsoleDeckState) -> None:
+    """Shut down local bridge/status services serialized off-thread (NEVER stops warm GB10 TensorFold)."""
+
+    def _worker() -> None:
+        with _SERVICE_LOCK:
+            if spec.workflow == "3-tier-hybrid":
+                _run_tensor_services("stop", "--heal")
+            if spec.application == "comfyui":
+                # Free GPU worker VRAM first, then stop worker and CPU GUI server cleanly.
+                for role in reversed(spec.roles):
+                    if role.engine == "comfyui":
+                        extras = dict(role.extra_params)
+                        easel_role = (extras.get("easel_role") or role.role or "server").strip().lower()
+                        if easel_role == "worker":
+                            _free_comfyui_vram(role.endpoint)
+                        if easel_role in ("server", "worker"):
+                            _run_easel_comfyui("stop", easel_role, timeout=30.0)
+            if deck.inserted is not None and deck.inserted.cart_id == spec.cart_id:
+                note = "warm Sparks preserved" if spec.safety.preserve_warm_cluster else "stopped"
+                deck.set_boot_result(False, "ready", f"{spec.name} powered down · {note}")
+
+    threading.Thread(target=_worker, name="tanukura-cart-stop", daemon=True).start()

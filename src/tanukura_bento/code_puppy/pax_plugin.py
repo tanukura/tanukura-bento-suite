@@ -410,6 +410,30 @@ def unregister_active_host(host: Any) -> None:
         _SUPPRESSED_RELOAD_HOSTS.pop(hid, None)
 
 
+def dispatch_host_input(text: str) -> bool:
+    """Thread-safely send a command (e.g. `/model openai:tanukura-tensor`) to the active Pax host."""
+    cmd = (text or "").strip()
+    if not cmd:
+        return False
+    with _HOSTS_LOCK:
+        entries = list(_ACTIVE_PAX_HOSTS.values())
+    sent = False
+    for host, owner_loop in entries:
+        send_fn = getattr(host, "send_input", None)
+        if not callable(send_fn):
+            continue
+        try:
+            if owner_loop is not None and not owner_loop.is_closed():
+                owner_loop.call_soon_threadsafe(send_fn, cmd)
+                sent = True
+            else:
+                send_fn(cmd)
+                sent = True
+        except Exception:  # noqa: BLE001 - headless/test host without prompt input
+            continue
+    return sent
+
+
 def reload_active_pax_hosts(plugin_name: str = "tanukura") -> bool:
     """Trigger `host.plugins.reload(plugin_name)` across active Pax hosts, if any."""
     with _HOSTS_LOCK:
@@ -1006,10 +1030,18 @@ def create_pax_plugin_class() -> type[Any]:
         async def on_session_start(self, event: Any) -> None:
             del event
             register_active_host(self.host)
+            with contextlib.suppress(Exception):
+                from tanukura_bento.code_puppy.telemetry import reset_live_status
+
+                reset_live_status()
 
         async def on_session_end(self, event: Any) -> None:
             del event
             unregister_active_host(self.host)
+            with contextlib.suppress(Exception):
+                from tanukura_bento.code_puppy.bento_editor import shutdown_runtime
+
+                shutdown_runtime()
 
         async def _reload_self(self) -> bool:
             plugins_obj = getattr(self.host, "plugins", None)

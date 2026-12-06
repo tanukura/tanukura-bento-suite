@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 import pytest
-from tanukura_tui.gpu import GpuPanel, GpuSample
+from tanukura_tui.compute import ComputeDevice, ComputePanel, ComputeSample
 from test_bento_editor import _BareOutput, _Console, _editor, _FakeEditor, _Output, _strip, _TickingEditor
 
 from tanukura_bento.code_puppy import bento_editor as bento_editor_module
@@ -26,7 +26,7 @@ from tanukura_bento.code_puppy.bento_editor import (
     held_pax_screen,
     set_frame,
 )
-from tanukura_bento.code_puppy.chat_tui import ChatFrame
+from tanukura_bento.code_puppy.chat_tui import ChatFrame, DrawerPanel
 
 
 class _HeldOutput(_Output):
@@ -110,7 +110,7 @@ def test_a_bento_menu_session_holds_paxes_screen(monkeypatch: pytest.MonkeyPatch
 def test_a_waiting_screenshot_is_named_in_the_status_row(monkeypatch: pytest.MonkeyPatch) -> None:
     """Windows Terminal eats `Ctrl+V` for an image, so the status row names the chord that works."""
     monkeypatch.setattr(bento_editor_module, "clipboard_image_waiting", lambda: True)
-    set_frame(ChatFrame(gpu=GpuPanel()))
+    set_frame(ChatFrame(compute=ComputePanel()))
     editor = bento_editor_class(_TickingEditor)(console=_Console(), output=_Output(), panel=lambda glyph: (glyph,))
     editor.tick()
     row = _strip(editor.panel("⠋")[0])
@@ -141,28 +141,36 @@ def test_an_empty_paste_without_a_screenshot_stays_paxes(monkeypatch: pytest.Mon
     assert editor.fed == [("paste", "")]
 
 
-def test_a_panel_chord_toggles_that_section_and_remembers_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The drawer is the user's: what they turn off is written back for the next session."""
-    saved: list[set[str]] = []
-    monkeypatch.setattr(bento_editor_module, "save_hidden_panels", lambda hidden: saved.append(set(hidden)))
-    editor = _editor()
-    editor.bento.push_gpu(GpuSample("gpu0", utilisation=42))
-    editor.feed("ctrl-f", "")
-    assert editor.bento.hidden == {"gpu"}
-    assert saved == [{"gpu"}]
+def test_a_panel_chord_selects_that_tab_and_remembers_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`alt+y` cycles tabs (`TENSOR` <-> `EMULATOR`) and writes the choice back."""
+    saved: list[str] = []
+    monkeypatch.setattr(bento_editor_module, "save_active_panel", saved.append)
+    editor = _editor(ChatFrame(compute=ComputePanel()))
+    editor.bento.add_panel(DrawerPanel("emulator", "EMULATOR", lambda width, height: ["  blaster"]))
+    editor.bento.push_compute(ComputeSample(devices=(ComputeDevice("gpu0", sm_pct=42),)))
+    editor.bento.select_panel("tensor")
+    editor.feed("alt-y", "")
+    assert editor.bento.active_panel == "emulator"
+    assert saved == ["emulator"]
     assert editor.fed == []  # a chord never reaches pax as text
+    editor.feed("alt-y", "")
+    assert editor.bento.active_panel == "tensor"
+    assert saved == ["emulator", "tensor"]
     editor.feed("ctrl-f", "")
-    assert editor.bento.hidden == set()
-    assert saved[-1] == set()
+    editor.feed("ctrl-t", "")
+    assert editor.fed == [("ctrl-f", ""), ("ctrl-t", "")]  # removed chords pass through untouched
 
 
-def test_the_width_chords_resize_the_drawer() -> None:
+def test_the_width_chords_resize_the_drawer(monkeypatch: pytest.MonkeyPatch) -> None:
+    saved: list[float] = []
+    monkeypatch.setattr(bento_editor_module, "save_drawer_ratio", saved.append)
     editor = _editor()
     editor.feed("alt-left", "")
     assert editor.bento.drawer.ratio > 0.33
     editor.feed("alt-right", "")
     editor.feed("alt-right", "")
     assert editor.bento.drawer.ratio < 0.33
+    assert saved == [pytest.approx(0.38), pytest.approx(0.33), pytest.approx(0.28)]
     assert editor.fed == []
 
 
@@ -175,7 +183,7 @@ def test_plain_plus_and_minus_stay_text() -> None:
     assert editor.bento.drawer.ratio == 0.33
 
 
-def test_the_takeover_wires_the_token_counters(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_takeover_wires_the_compute_counters(monkeypatch: pytest.MonkeyPatch) -> None:
     installed: list[bool] = []
     monkeypatch.setattr(bento_editor_module, "install_status_telemetry", lambda: installed.append(True) or True)
     assert bento_editor_module.install_tui_takeover() is False  # pax is absent in this venv
@@ -184,9 +192,78 @@ def test_the_takeover_wires_the_token_counters(monkeypatch: pytest.MonkeyPatch) 
 
 def test_the_shared_frame_polls_the_real_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(bento_editor_module._STATE, "frame", None)
-    monkeypatch.setattr(bento_editor_module, "load_hidden_panels", set)
+    monkeypatch.setattr(bento_editor_module, "load_active_panel", lambda: None)
+    monkeypatch.setattr(bento_editor_module, "load_drawer_ratio", lambda: None)
     frame = current_frame()
-    assert frame.gpu_source is telemetry.gpu_samples
-    assert frame.token_source is telemetry.token_reading
-    assert frame.hidden == set()
-    assert frame.gpu is not None and frame.tokens is not None
+    assert frame.compute_source is telemetry.compute_reading
+    assert frame.active_panel == "tensor"
+    assert frame.drawer.ratio == pytest.approx(0.33)
+    assert frame.compute is not None
+    assert frame.compute.console_deck is not None
+    assert frame.tts is not None
+    assert frame.rom_genie is not None
+    assert frame.emulator is not None
+    assert frame.tui_config is not None
+    assert frame.available_panels() == ("tensor", "tts", "rom_genie", "emulator", "tui_config")
+
+
+def test_the_shared_frame_restores_the_remembered_drawer_width(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(bento_editor_module._STATE, "frame", None)
+    monkeypatch.setattr(bento_editor_module, "load_active_panel", lambda: None)
+    monkeypatch.setattr(bento_editor_module, "load_drawer_ratio", lambda: 0.43)
+    frame = current_frame()
+    assert frame.drawer.ratio == pytest.approx(0.43)
+    assert frame.drawer.percent == 43
+
+
+def test_shutdown_runtime_stops_pollers_and_local_tensor_services_only_when_last_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`/exit` cleanup stops pollers/feed/supervisor/SFX/hubs and stops local tensor services if no other window is active."""
+    events: list[str] = []
+
+    class _FakeTensor:
+        def stop_services(self) -> None:
+            events.append("tensor.stop_services")
+
+    monkeypatch.setitem(bento_editor_module._STATE, "tensor", _FakeTensor())
+    monkeypatch.setattr(bento_editor_module, "stop_telemetry", lambda: events.append("stop_telemetry"))
+    monkeypatch.setattr(bento_editor_module, "shutdown_sfx", lambda: events.append("shutdown_sfx"))
+    monkeypatch.setattr(bento_editor_module, "stop_spawned_hubs", lambda: events.append("stop_spawned_hubs"))
+    monkeypatch.setattr(
+        bento_editor_module,
+        "_stop_local_tensor_services_if_last_client",
+        lambda: events.append("stop_local_services") or True,
+    )
+    bento_editor_module.shutdown_runtime()
+    assert events == [
+        "stop_telemetry",
+        "tensor.stop_services",
+        "shutdown_sfx",
+        "stop_spawned_hubs",
+        "stop_local_services",
+    ]
+
+    # Now verify the real last-client guard directly (clear test env vars temporarily under monkeypatch).
+    monkeypatch.undo()
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("TANUKURA_TENSOR_STATUS_URL", raising=False)
+    ran: list[list[str]] = []
+
+    class _Done:
+        returncode = 0
+
+    monkeypatch.setattr(bento_editor_module, "_find_tensor_cli", lambda: "tanukura-tensor")
+    monkeypatch.setattr(bento_editor_module, "_port_listening", lambda _p: True)
+    monkeypatch.setattr(bento_editor_module.subprocess, "run", lambda argv, **_kw: ran.append(list(argv)) or _Done())
+    monkeypatch.setattr("tanukura_tui.tensor_addon.venv_python", lambda *_a, **_kw: None)
+
+    # Another Code Puppy window active -> must NOT stop local services
+    monkeypatch.setattr(bento_editor_module, "_other_tensor_clients_active", lambda _p=8765: True)
+    assert bento_editor_module._stop_local_tensor_services_if_last_client() is False
+    assert ran == []
+
+    # Last Code Puppy window -> stops local services cleanly with `--heal`
+    monkeypatch.setattr(bento_editor_module, "_other_tensor_clients_active", lambda _p=8765: False)
+    assert bento_editor_module._stop_local_tensor_services_if_last_client() is True
+    assert ran == [["tanukura-tensor", "services", "stop", "--heal"]]

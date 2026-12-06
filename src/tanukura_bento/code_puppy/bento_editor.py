@@ -40,23 +40,57 @@ pax's.
 
 from __future__ import annotations
 
+import atexit
+import json
 import os
+import socket
+import subprocess
+import threading
+import urllib.request
 import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from tanukura_tui.drawer import DRAWER_NARROW_KEYS, DRAWER_TOGGLE_KEY, DRAWER_WIDEN_KEYS, drawer_key
+from tanukura_tui.compute import ComputePanel
+from tanukura_tui.console_deck import ConsoleDeckState, TtsPanel
+from tanukura_tui.drawer import DRAWER_NARROW_KEYS, DRAWER_TOGGLE_KEY, DRAWER_WIDEN_KEYS, Drawer, drawer_key
+from tanukura_tui.emulator_view import EmulatorPanel
 from tanukura_tui.engine import ANIM_FRAME_S, truncate_ansi_cells
-from tanukura_tui.gpu import GpuPanel
-from tanukura_tui.tokens import TokenPanel
+from tanukura_tui.pax import apply_theme_to_pax
+from tanukura_tui.rom_genie_view import RomGeniePanel
+from tanukura_tui.tui_config_view import TuiConfigPanel
+from tanukura_tui.ui import get_active_theme
 
-from tanukura_bento.code_puppy.chat_tui import ChatFrame, DrawerPanel
+from tanukura_bento.code_puppy.banner_takeover import clear_terminal_scrollback
+from tanukura_bento.code_puppy.cartridge_runtime import (
+    _find_tensor_cli,
+    audit_cheat_models_across_hosts,
+    boot_cartridge_async,
+    discover_catalog_models_and_targets,
+    hotswap_cheat_code_async,
+    refresh_remote_host_models_async,
+    shared_cartridge_library,
+    shutdown_cartridge_async,
+)
+from tanukura_bento.code_puppy.catalog import load_config, save_config, stop_spawned_hubs
+from tanukura_bento.code_puppy.chat_tui import ChatFrame
 from tanukura_bento.code_puppy.clipboard_image import clipboard_image_waiting
-from tanukura_bento.code_puppy.drawer_panels import PANEL_CHORDS, load_hidden_panels, save_hidden_panels
-from tanukura_bento.code_puppy.telemetry import gpu_samples, install_status_telemetry, token_reading
-from tanukura_bento.code_puppy.tensor_panel import PANEL_ID as TENSOR_PANEL, PANEL_TITLE as TENSOR_TITLE
-from tanukura_bento.code_puppy.tensor_panel import TEMP_UNIT_CHORD, TensorPanel  # tensor_feed-backed
+from tanukura_bento.code_puppy.drawer_panels import (
+    DRAWER_PANELS,
+    load_active_panel,
+    load_drawer_ratio,
+    save_active_panel,
+    save_drawer_ratio,
+)
+from tanukura_bento.code_puppy.telemetry import (
+    compute_reading,
+    install_status_telemetry,
+    mark_prompt_sent,
+    stop_telemetry,
+)
+from tanukura_bento.code_puppy.tensor_panel import TensorPanel  # background tensor_feed for Spark metrics
+from tanukura_bento.code_puppy.ui_sfx import shutdown_sfx
 
 __all__ = [
     "BentoEditorMixin",
@@ -67,6 +101,7 @@ __all__ = [
     "held_pax_screen",
     "install_tui_takeover",
     "set_frame",
+    "shutdown_runtime",
 ]
 
 _SAVE_CURSOR = "\x1b7"
@@ -79,6 +114,128 @@ _CLIPBOARD_POLL_S = 0.5
 _CLIPBOARD_HINT = "clipboard image · alt+v"
 
 _STATE: dict[str, Any] = {"frame": None, "editor": None, "tensor": None}
+_SHUTDOWN_LOCK = threading.Lock()
+_LOCAL_TENSOR_PORTS = (8765, 8766)
+
+
+def _port_listening(port: int, timeout: float = 0.15) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _other_tensor_clients_active(status_port: int = 8765) -> bool:
+    """Return True if another live Code Puppy window still holds a lease on `serve-status`."""
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{status_port}/clients", timeout=0.35) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace") or "{}")
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    my_pid = os.getpid()
+    for entry in data.values():
+        if isinstance(entry, dict):
+            pid = entry.get("pid")
+            if pid is None or pid != my_pid:
+                return True
+    return False
+
+
+def _stop_local_tensor_services_if_last_client() -> bool:
+    """Stop local `tanukura-tensor` Python services (`serve-status` & `serve-bridge`) when last window exits.
+
+    Strictly local Windows services only — never touches the remote GB10 TensorFold cluster or LM Studio.
+    """
+    status_env = (os.environ.get("TANUKURA_TENSOR_STATUS_URL") or "").strip().lower()
+    if status_env in ("off", "0", "false", "none") or os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    if _other_tensor_clients_active(8765):
+        return False
+    if not any(_port_listening(p) for p in _LOCAL_TENSOR_PORTS):
+        return False
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    commands: list[tuple[list[str], str | None]] = []
+    cli = _find_tensor_cli()
+    if cli:
+        commands.append(([cli, "services", "stop", "--heal"], None))
+    try:
+        from tanukura_tui import tensor_addon
+
+        addon_dir = tensor_addon.default_dir()
+        addon_py = tensor_addon.venv_python(addon_dir)
+        if addon_py is not None:
+            commands.append(([str(addon_py), "-m", "tanukura_tensor.cli", "services", "stop", "--heal"], str(addon_dir)))
+    except Exception:  # noqa: BLE001
+        pass
+
+    stopped_any = False
+    for argv, cwd in commands:
+        try:
+            proc = subprocess.run(
+                argv,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=6.0,
+                check=False,
+                creationflags=creationflags,
+            )
+            if proc.returncode != 0 and "--heal" in argv:
+                proc = subprocess.run(
+                    [a for a in argv if a != "--heal"],
+                    cwd=cwd,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=6.0,
+                    check=False,
+                    creationflags=creationflags,
+                )
+            if proc.returncode == 0:
+                stopped_any = True
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return stopped_any
+
+
+def shutdown_runtime(*, stop_local_services: bool = True) -> None:
+    """Gracefully stop background threads, SFX/hub children, and local tensor services on exit.
+
+    Idempotent and fast-bounded; invoked on Pax `on_session_end` (`/exit`), `pup_entry.py` exit,
+    and interpreter `atexit` so no stray Python processes linger after exiting Code Puppy.
+    """
+    with _SHUTDOWN_LOCK:
+        stop_telemetry()
+        tensor = _STATE.get("tensor")
+        if tensor is not None:
+            try:
+                if hasattr(tensor, "stop_services"):
+                    tensor.stop_services()
+                else:
+                    tensor.feed.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            from tanukura_tui import tensor_supervisor
+
+            sup = tensor_supervisor.current()
+            if sup is not None:
+                sup.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        shutdown_sfx()
+        stop_spawned_hubs()
+        if stop_local_services:
+            _stop_local_tensor_services_if_last_client()
+
+
+atexit.register(shutdown_runtime)
 
 
 def set_frame(frame: ChatFrame) -> None:
@@ -86,20 +243,88 @@ def set_frame(frame: ChatFrame) -> None:
     _STATE["frame"] = frame
 
 
+def _persist_tui_appearance(state: dict[str, Any]) -> None:
+    """Persist live edits from the `TUI CONFIGURATIONS` tab to `config.json` and sync Pax."""
+    try:
+        # Read disk config WITHOUT re-syncing appearance, so live in-memory edits are never reverted!
+        try:
+            cfg = load_config(sync_appearance=False)
+        except TypeError:
+            cfg = load_config()
+        cfg["look_style"] = str(state["look_style"])
+        cfg["theme"] = str(state["theme"])
+        cfg["background_style"] = str(state["background_style"])
+        settings = cfg.get("settings")
+        if not isinstance(settings, dict):
+            settings = {}
+            cfg["settings"] = settings
+        settings["wave_animation"] = bool(state["wave_animation"])
+        settings["wave_count"] = int(state["wave_count"])
+        settings["rain_intensity"] = str(state["rain_intensity"])
+        if "reflective_surface" in state:
+            settings["reflective_surface"] = bool(state["reflective_surface"])
+        if "extended_edge_fade" in state:
+            settings["extended_edge_fade"] = bool(state["extended_edge_fade"])
+        if "acrylic_material" in state:
+            settings["acrylic_material"] = bool(state["acrylic_material"])
+        if "acrylic_opacity" in state:
+            settings["acrylic_opacity"] = int(state["acrylic_opacity"])
+        if "bento_spacing" in state:
+            settings["bento_spacing"] = str(state["bento_spacing"])
+        if "tensor_legend_enabled" in state:
+            settings["tensor_legend_enabled"] = bool(state["tensor_legend_enabled"])
+        if isinstance(state.get("tensor_bento_order"), list):
+            settings["tensor_bento_order"] = [str(bid) for bid in state["tensor_bento_order"]]
+        if isinstance(state.get("tensor_bento_enabled"), dict):
+            settings["tensor_bento_enabled"] = {
+                str(k): bool(v) for k, v in state["tensor_bento_enabled"].items()
+            }
+        save_config(cfg)
+    except Exception:  # noqa: BLE001 - a read-only config must never block live appearance preview
+        pass
+    try:
+        apply_theme_to_pax(get_active_theme())
+    except Exception:  # noqa: BLE001 - Pax may be absent in standalone/headless runs
+        pass
+
+
 def current_frame() -> ChatFrame:
     """The frame every Bento editor shares, created on first use, wired to the real telemetry."""
     if _STATE["frame"] is None:
-        _STATE["frame"] = ChatFrame(
-            gpu=GpuPanel(),
-            gpu_source=gpu_samples,
-            tokens=TokenPanel(),
-            token_source=token_reading,
-            hidden=load_hidden_panels(),
+        saved_ratio = load_drawer_ratio()
+        library = shared_cartridge_library()
+        models, targets = discover_catalog_models_and_targets()
+        deck = ConsoleDeckState(
+            library,
+            on_boot=boot_cartridge_async,
+            on_shutdown=shutdown_cartridge_async,
+            on_cheat_swap=hotswap_cheat_code_async,
         )
-        # tanukura-tensor's cluster & local GPU section: reads the local status service, never ssh.
+        tts = TtsPanel(deck)
+        rom_genie = RomGeniePanel(
+            deck,
+            audit_provider=audit_cheat_models_across_hosts,
+            on_refresh_hosts=refresh_remote_host_models_async,
+        )
+        emulator = EmulatorPanel(library, models=models, targets=targets)
+        tui_config = TuiConfigPanel(on_change=_persist_tui_appearance)
+        remembered = load_active_panel()
+        initial_tab = remembered if remembered in DRAWER_PANELS else DRAWER_PANELS[0]
+        _STATE["frame"] = ChatFrame(
+            drawer=Drawer(ratio=saved_ratio) if saved_ratio is not None else Drawer(),
+            compute=ComputePanel(console_deck=deck),
+            compute_source=compute_reading,
+            tts=tts,
+            rom_genie=rom_genie,
+            emulator=emulator,
+            tui_config=tui_config,
+            active_panel=initial_tab,
+        )
+        # Keep TensorPanel's background feed running so Spark SSH/GPU metrics populate TENSOR Bentos,
+        # without adding a duplicate old Tensor tab — tabs are [TENSOR] | TTS | ROM GENIE | EMULATOR | TUI CONFIGURATIONS.
         _STATE["tensor"] = TensorPanel()
-        _STATE["frame"].add_panel(DrawerPanel(TENSOR_PANEL, TENSOR_TITLE, _STATE["tensor"].render, render_at=_STATE["tensor"].render))
-        _STATE["tensor"].start_services()  # hidden, once per window, off the UI thread
+        _STATE["tensor"].start_services()
+        _STATE["tensor"].feed.start()
     return _STATE["frame"]
 
 
@@ -169,6 +394,11 @@ class BentoEditorMixin:
         super().__init__(**kwargs)
         _STATE["editor"] = weakref.ref(self)
         self.bento = current_frame()
+        # Every new editor session starts with a clean chat pane and cleared prior terminal scrollback.
+        self.bento.transcript.clear()
+        self.bento.scroll = 0
+        if getattr(self.console, "is_terminal", False):
+            clear_terminal_scrollback(getattr(self.console, "file", None))
         self.output.full_screen = True
         self._terminal = self.console  # the real console: pax may only ever see a narrowed size
         self._pax_panel = getattr(self, "panel", None)
@@ -238,7 +468,32 @@ class BentoEditorMixin:
         view.draw = draw_below_header
         output._paint = paint_with_chrome
         output._bento_header = True
+        self._dedupe_transcript_banner()
         return True
+
+    def _dedupe_transcript_banner(self) -> None:
+        """Drop any leading `TANUKURA · BENTO` banner line from pax's transcript once Row 1 owns the title."""
+        transcript = getattr(self.output, "transcript", None)
+        if transcript is None:
+            transcript = getattr(getattr(self.console, "file", None), "transcript", None)
+        items = getattr(transcript, "_items", None)
+        if not items:
+            return
+        while items:
+            head = items[0]
+            plain = ""
+            text_obj = getattr(head, "text", head)
+            if hasattr(text_obj, "plain"):
+                plain = str(text_obj.plain)
+            else:
+                plain = str(text_obj)
+            stripped = plain.strip()
+            if not stripped or "TANUKURA · BENTO" in stripped:
+                items.popleft()
+                if "TANUKURA · BENTO" in stripped:
+                    break
+            else:
+                break
 
     def _install_frame_split(self) -> bool:
         """Let pax lay itself out in the chat's columns, without replacing `frame()`.
@@ -384,28 +639,32 @@ class BentoEditorMixin:
         the prompt keeps pax's forward delete.
 
         The rest are chords the prompt has no use for: `alt+←`/`alt+→` resize the drawer, and
-        one chord per section turns that section on or off — the choice is remembered for the
-        next session. Plain `+`/`-` are left alone, because they are text.
+        the tab chords select, cycle and jump panels — the choice is remembered for the next
+        session. Plain `+`/`-` are left alone, because they are text.
         """
         if key == DRAWER_TOGGLE_KEY and not self._draft_text():
             self.bento.drawer.toggle()
+            if not self.bento.drawer.visible:
+                self.bento.set_drawer_focus(False)
             self.paint()
             return
         if key in (*DRAWER_NARROW_KEYS, *DRAWER_WIDEN_KEYS):
             drawer_key(self.bento.drawer, key)
+            save_drawer_ratio(self.bento.drawer.ratio)
             self.paint()
             return
-        tensor = current_tensor_panel()
-        if key == TEMP_UNIT_CHORD and tensor is not None and TENSOR_PANEL not in self.bento.hidden:
-            tensor.toggle_unit()  # °C <-> °F, remembered in config.json
+        if self.bento.panel_key(key):
+            save_active_panel(self.bento.active_panel)
             self.paint()
             return
-        for chord, panel_id in PANEL_CHORDS:
-            if key == chord:
-                self.bento.toggle_panel(panel_id)
-                save_hidden_panels(self.bento.hidden)
-                self.paint()
-                return
+        if self.bento.drawer_focus:
+            self.bento.handle_drawer_focus_key(key, data)
+            self.paint()
+            return
+        if key == "enter":
+            draft = self._draft_text().strip()
+            if draft:
+                mark_prompt_sent()
         if key == "paste" and not data and clipboard_image_waiting():
             # Some terminals send an empty paste for a clipboard image instead of nothing at
             # all. pax's own clipboard-image path is what attaches it, notices and all.
@@ -432,7 +691,7 @@ def install_tui_takeover(frame: ChatFrame | None = None) -> bool:
     """
     if os.environ.get("TANUKURA_NO_TUI_TAKEOVER"):
         return False
-    install_status_telemetry()  # the drawer's token counters come from pax's own status row
+    install_status_telemetry()  # the drawer's compute counters come from pax's own status row
     if frame is not None:
         set_frame(frame)
     try:

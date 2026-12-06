@@ -145,3 +145,69 @@ def test_the_pup_entry_patches_the_banner_before_code_puppy_starts(
     console = FakeConsole()
     branding.print_welcome(console)
     assert _strip(console.lines[-1]) == "狸 TANUKURA · BENTO · code puppy"
+
+
+def test_print_banner_clears_tty_scrollback_and_transcript_on_fresh_session() -> None:
+    """Fresh sessions wipe prior TTY viewport+scrollback and any retained transcript lines."""
+
+    class _RawTty:
+        def __init__(self) -> None:
+            self.written: list[str] = []
+
+        def isatty(self) -> bool:
+            return True
+
+        def write(self, data: str) -> int:
+            self.written.append(data)
+            return len(data)
+
+        def flush(self) -> None:
+            pass
+
+    class _FakeTranscript:
+        def __init__(self) -> None:
+            self.cleared = 0
+
+        def clear(self) -> None:
+            self.cleared += 1
+
+    class _TranscriptOut:
+        def __init__(self) -> None:
+            self.output = _RawTty()
+            self.transcript = _FakeTranscript()
+
+    class _TtyConsole(FakeConsole):
+        def __init__(self) -> None:
+            super().__init__()
+            self.is_terminal = True
+            self.file = _TranscriptOut()
+
+    console = _TtyConsole()
+    takeover.print_banner(console)
+    assert console.file.output.written == [takeover.CLEAR_SCREEN_AND_SCROLLBACK]
+    assert console.file.transcript.cleared == 1
+    # When Bento's full-screen header row owns Row 1, print_banner must NOT print a duplicate heading.
+    assert console.lines == []
+
+
+def test_bento_editor_dedupes_preexisting_transcript_banner() -> None:
+    """If print_welcome ran before BentoEditor attached, Row 1 deduplicates the leading banner line."""
+    from collections import deque
+
+    from tanukura_bento.code_puppy.bento_editor import BentoEditorMixin
+
+    class _Item:
+        def __init__(self, plain: str) -> None:
+            self.plain = plain
+
+    class _FakeTranscript:
+        def __init__(self, lines: list[str]) -> None:
+            self._items = deque(_Item(line) for line in lines)
+
+    fake_editor = object.__new__(BentoEditorMixin)
+    tr = _FakeTranscript(["", "狸 TANUKURA · BENTO · code puppy", "code-puppy 1.0.3"])
+    fake_editor.output = types.SimpleNamespace(transcript=tr)
+    fake_editor.console = types.SimpleNamespace(file=None)
+
+    fake_editor._dedupe_transcript_banner()
+    assert [it.plain for it in tr._items] == ["code-puppy 1.0.3"]

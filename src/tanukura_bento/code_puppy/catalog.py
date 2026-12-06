@@ -24,12 +24,24 @@ from typing import Any, Literal, overload
 
 from tanukura_bento.code_puppy._tui_bridge import ensure_tanukura_tui_on_path
 from tanukura_bento.code_puppy.bento_ui import (
+    BENTO_SPACING_SPECS,
+    DEFAULT_ACRYLIC_OPACITY,
+    DEFAULT_BENTO_SPACING,
     DEFAULT_RAIN_INTENSITY,
+    DEFAULT_TENSOR_BENTO_ORDER,
     DEFAULT_WAVE_COUNT,
     SHIPPO_RAIN_LEVELS,
     WAVE_COUNT_ORDER,
+    set_acrylic_material_enabled,
+    set_acrylic_opacity,
     set_active_appearance,
+    set_bento_spacing,
+    set_extended_edge_fade_enabled,
     set_rain_intensity,
+    set_reflective_surface_enabled,
+    set_tensor_bento_enabled_map,
+    set_tensor_bento_order,
+    set_tensor_legend_enabled,
     set_wave_animation_enabled,
     set_wave_count,
 )
@@ -409,7 +421,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "wave_animation": True,                # Animate Wagara canvas patterns
     "wave_count": DEFAULT_WAVE_COUNT,      # 1..4 concurrent Seigaiha wave rows (default 2, random 0.5-8s)
     "rain_intensity": DEFAULT_RAIN_INTENSITY,  # "mist" | "sprinkles" | "shower" | "storm" | "downpour"
-    "hidden_drawer_panels": [],            # drawer sections turned off with ctrl+f / ctrl+t
+    "reflective_surface": False,           # Mirror bottom canvas rows on a reflective lacquer floor
+    "extended_edge_fade": False,           # Wider smooth vignette fade on all 4 canvas edges
+    "acrylic_material": False,             # Translucent frosted glass inside Bento boxes
+    "acrylic_opacity": DEFAULT_ACRYLIC_OPACITY,  # 50..95% opaqueness (higher = subtler bleed-through)
+    "bento_spacing": DEFAULT_BENTO_SPACING,  # "compact" | "normal" | "relaxed" | "airy"
+    "tensor_legend_enabled": True,         # Enable Legend Bento & alt+l toggle on TENSOR tab
+    "tensor_bento_order": list(DEFAULT_TENSOR_BENTO_ORDER),
+    "tensor_bento_enabled": {bid: True for bid in DEFAULT_TENSOR_BENTO_ORDER},
+    "active_drawer_panel": "gpu",             # the drawer tab picked with ctrl+pgdn / ctrl+1..9
 }
 
 TOKEN_CEILING_CHOICES: tuple[int, ...] = (0, 2500, 4000, 6000, 8500)
@@ -626,7 +646,11 @@ def default_config() -> dict[str, Any]:
         "background_style": DEFAULT_BACKGROUND_ID,
         "custom_themes": {},
         "sync_uc_tools": True,
-        "settings": dict(DEFAULT_SETTINGS),
+        "settings": {
+            **DEFAULT_SETTINGS,
+            "tensor_bento_order": list(DEFAULT_TENSOR_BENTO_ORDER),
+            "tensor_bento_enabled": {bid: True for bid in DEFAULT_TENSOR_BENTO_ORDER},
+        },
     }
 
 
@@ -678,12 +702,13 @@ def loadout_mtime_token(puppy_home: Path | None = None) -> tuple[int, int]:
         return 0, 0
 
 
-def load_config(puppy_home: Path | None = None) -> dict[str, Any]:
+def load_config(puppy_home: Path | None = None, *, sync_appearance: bool = True) -> dict[str, Any]:
     """Load shared Tanukura · Bento loadout config with graceful migration and fallback to defaults."""
     path = _resolve_active_config_read_path(puppy_home)
     base = default_config()
     if not path.exists():
-        sync_appearance_from_config(base)
+        if sync_appearance:
+            sync_appearance_from_config(base)
         return base
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -766,13 +791,57 @@ def load_config(puppy_home: Path | None = None) -> dict[str, Any]:
                     base["settings"]["wave_count"] = settings_raw["wave_count"]
                 if settings_raw.get("rain_intensity") in SHIPPO_RAIN_LEVELS:
                     base["settings"]["rain_intensity"] = settings_raw["rain_intensity"]
+                if isinstance(settings_raw.get("reflective_surface"), bool):
+                    base["settings"]["reflective_surface"] = settings_raw["reflective_surface"]
+                if isinstance(settings_raw.get("extended_edge_fade"), bool):
+                    base["settings"]["extended_edge_fade"] = settings_raw["extended_edge_fade"]
+                if isinstance(settings_raw.get("acrylic_material"), bool):
+                    base["settings"]["acrylic_material"] = settings_raw["acrylic_material"]
+                raw_op = settings_raw.get("acrylic_opacity")
+                if not isinstance(raw_op, bool) and isinstance(raw_op, int) and 0 <= raw_op <= 100:
+                    base["settings"]["acrylic_opacity"] = raw_op
+                raw_sp = settings_raw.get("bento_spacing")
+                if isinstance(raw_sp, str) and raw_sp.strip().lower() in BENTO_SPACING_SPECS:
+                    base["settings"]["bento_spacing"] = raw_sp.strip().lower()
+                if isinstance(settings_raw.get("tensor_legend_enabled"), bool):
+                    base["settings"]["tensor_legend_enabled"] = settings_raw["tensor_legend_enabled"]
+                raw_order = settings_raw.get("tensor_bento_order")
+                if isinstance(raw_order, list):
+                    valid_set = set(DEFAULT_TENSOR_BENTO_ORDER)
+                    cleaned_order: list[str] = []
+                    for item in raw_order:
+                        s_item = str(item).strip().lower()
+                        if s_item in valid_set and s_item not in cleaned_order:
+                            cleaned_order.append(s_item)
+                    for bid in DEFAULT_TENSOR_BENTO_ORDER:
+                        if bid not in cleaned_order:
+                            cleaned_order.append(bid)
+                    base["settings"]["tensor_bento_order"] = cleaned_order
+                raw_enabled = settings_raw.get("tensor_bento_enabled")
+                if isinstance(raw_enabled, dict):
+                    merged_en = dict(base["settings"]["tensor_bento_enabled"])
+                    for bid in DEFAULT_TENSOR_BENTO_ORDER:
+                        if bid in raw_enabled and isinstance(raw_enabled[bid], bool):
+                            merged_en[bid] = raw_enabled[bid]
+                    base["settings"]["tensor_bento_enabled"] = merged_en
                 if isinstance(settings_raw.get("bento_hub_port"), int) and 1024 <= settings_raw["bento_hub_port"] <= 65535:
                     base["settings"]["bento_hub_port"] = settings_raw["bento_hub_port"]
+                if isinstance(settings_raw.get("active_drawer_panel"), str) and settings_raw["active_drawer_panel"]:
+                    base["settings"]["active_drawer_panel"] = settings_raw["active_drawer_panel"]
+                raw_ratio = settings_raw.get("drawer_width_ratio")
+                if not isinstance(raw_ratio, bool) and isinstance(raw_ratio, (int, float)) and raw_ratio > 0:
+                    base["settings"]["drawer_width_ratio"] = float(raw_ratio)
+                # Keep other persisted drawer/plugin keys (e.g. tensor_temp_unit) across load/save cycles.
+                for key, value in settings_raw.items():
+                    if key not in DEFAULT_SETTINGS and key != "drawer_width_ratio":
+                        base["settings"][key] = value
     except Exception:
         fallback = default_config()
-        sync_appearance_from_config(fallback)
+        if sync_appearance:
+            sync_appearance_from_config(fallback)
         return fallback
-    sync_appearance_from_config(base)
+    if sync_appearance:
+        sync_appearance_from_config(base)
     return base
 
 
@@ -985,6 +1054,24 @@ def sync_appearance_from_config(cfg: dict[str, Any]) -> tuple[BentoTheme, Wagara
     rain_lvl = str(cfg.get("settings", {}).get("rain_intensity", DEFAULT_RAIN_INTENSITY))
     if rain_lvl in SHIPPO_RAIN_LEVELS:
         set_rain_intensity(rain_lvl)
+    settings_map = cfg.get("settings", {})
+    if isinstance(settings_map, dict):
+        set_reflective_surface_enabled(bool(settings_map.get("reflective_surface", False)))
+        set_extended_edge_fade_enabled(bool(settings_map.get("extended_edge_fade", False)))
+        set_acrylic_material_enabled(bool(settings_map.get("acrylic_material", False)))
+        raw_op = settings_map.get("acrylic_opacity", DEFAULT_ACRYLIC_OPACITY)
+        if not isinstance(raw_op, bool) and isinstance(raw_op, int):
+            set_acrylic_opacity(raw_op)
+        raw_sp = str(settings_map.get("bento_spacing", DEFAULT_BENTO_SPACING)).strip().lower()
+        if raw_sp in BENTO_SPACING_SPECS:
+            set_bento_spacing(raw_sp)
+        set_tensor_legend_enabled(bool(settings_map.get("tensor_legend_enabled", True)))
+        raw_order = settings_map.get("tensor_bento_order")
+        if isinstance(raw_order, list):
+            set_tensor_bento_order(raw_order)
+        raw_en = settings_map.get("tensor_bento_enabled")
+        if isinstance(raw_en, dict):
+            set_tensor_bento_enabled_map({str(k): bool(v) for k, v in raw_en.items() if isinstance(v, bool)})
     return theme, bg_spec
 
 
@@ -1619,6 +1706,26 @@ def read_recent_bento_events(limit: int = 10) -> list[dict[str, Any]]:
         return []
 
 
+_SPAWNED_HUB_PROCS: list[subprocess.Popen[Any]] = []
+
+
+def stop_spawned_hubs() -> None:
+    """Gracefully terminate any Bento Hub subprocesses spawned during this session."""
+    procs = list(_SPAWNED_HUB_PROCS)
+    _SPAWNED_HUB_PROCS.clear()
+    for proc in procs:
+        try:
+            if proc.poll() is not None:
+                continue
+            proc.terminate()
+            try:
+                proc.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        except Exception:  # noqa: BLE001 - best-effort cleanup on exit
+            pass
+
+
 def launch_or_open_bento_hub(
     *,
     open_browser: bool | None = None,
@@ -1651,7 +1758,7 @@ def launch_or_open_bento_hub(
                 subprocess, "DETACHED_PROCESS", 0
             )
         try:
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 ["uv", "run", "--project", str(bento_root), "bento", "hub", "--port", str(effective_port), "--no-browser"],
                 cwd=str(bento_root),
                 stdout=subprocess.DEVNULL,
@@ -1659,6 +1766,7 @@ def launch_or_open_bento_hub(
                 stdin=subprocess.DEVNULL,
                 creationflags=creationflags,
             )
+            _SPAWNED_HUB_PROCS.append(proc)
             started_background = True
             for _ in range(12):
                 time.sleep(0.25)

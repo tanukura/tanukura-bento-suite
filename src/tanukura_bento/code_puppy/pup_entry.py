@@ -92,15 +92,38 @@ def _ensure_utf8_output() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")
 
 
+def _clear_fresh_terminal() -> None:
+    """Wipe prior session scrollback before launch so every new session starts clean."""
+    if os.environ.get("TANUKURA_NO_CLEAR_ON_START"):
+        return
+    with suppress(Exception):
+        if sys.stdout is not None and sys.stdout.isatty():
+            sys.stdout.write("\x1b[2J\x1b[3J\x1b[H")
+            sys.stdout.flush()
+
+
+def _shutdown_bento_runtime() -> None:
+    """Gracefully shut down Bento background threads and local services if loaded."""
+    mod = sys.modules.get("tanukura_bento.code_puppy.bento_editor")
+    fn = getattr(mod, "shutdown_runtime", None) if mod is not None else None
+    if callable(fn):
+        with suppress(Exception):
+            fn()
+
+
 def main() -> None:
     """Patch the splash and the banner, then hand over to Code Puppy."""
     sys.argv = ["pup", *sys.argv[1:]]  # a bare launch keeps its splash
     _ensure_utf8_output()
+    _clear_fresh_terminal()
     patch_splash()
     patch_banner()
     from code_puppy.main import main_entry
 
-    main_entry()
+    try:
+        main_entry()
+    finally:
+        _shutdown_bento_runtime()
 
 
 if __name__ == "__main__":

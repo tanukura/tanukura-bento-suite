@@ -102,6 +102,15 @@ class TensorPanel:
             self._supervisor = tensor_supervisor.supervisor()
         self._supervisor.start()
 
+    def stop_services(self) -> None:
+        """Stop the background status feed and release this window's lease cleanly."""
+        self.feed.stop()
+        if self._supervisor is not None:
+            try:
+                self._supervisor.stop()
+            except Exception:  # noqa: BLE001 - shutdown cleanup must never raise
+                pass
+
     def _series_tiles(self, target: str) -> tuple[TimeSeriesTile, TimeSeriesTile]:
         if target not in self._series:
             def dec(t=target):
@@ -162,7 +171,9 @@ class TensorPanel:
         """
         if width <= 0 or height <= 0:
             return []
-        self.feed.poll()
+        # `latest()`, never `poll()`: this runs on the UI thread, and a GET here is a freeze
+        # the user feels as a stutter in every animation (see TensorFeed.start).
+        self.feed.latest()
         self._table.title = f"LIVE CLUSTER NODES · °{self.unit} (alt+c)"
         # NODE fits the longest discovered hostname (9..18) as far as the width allows; MODEL is
         # the flex column that gives way, so a narrow drawer never clips TEMP on the right.

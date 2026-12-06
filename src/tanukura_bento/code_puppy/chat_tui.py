@@ -2,11 +2,13 @@
 
 This is the screen `tanukura-tui` owns once it takes over Code Puppy's chat: the
 conversation stops on the footer's first row, which is the Japanese spinner line,
-and the drawer on the right graphs whatever the host pushes into it (GPUs, tokens).
+and the drawer on the right graphs whatever the host pushes into it (the cluster, the box).
 
-The drawer is a stack of sections: a section is registered the first time it has something
-to say, and its chord turns it off without touching the others. What is off is remembered
-per user, not per session. The chord list lives on the drawer's own bottom row.
+The drawer is a tab strip with one panel behind it: a panel is registered the first time it
+has something to say, and its chord selects it. Cycling and jump chords pick a tab without
+the prompt seeing them, so the drawer is switched from the chat rather than through `/t`.
+The tab that was last picked is remembered per user, not per session. The chord list lives
+on the drawer's own bottom row.
 """
 
 from __future__ import annotations
@@ -17,30 +19,49 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from tanukura_tui.canvas import default_role_sgr
+from tanukura_tui.compute import ComputePanel, ComputeSample, ComputeSource
+from tanukura_tui.console_deck import TtsPanel
 from tanukura_tui.drawer import Drawer, drawer_key, key_label
+from tanukura_tui.emulator_view import EmulatorPanel
 from tanukura_tui.engine import (
     Key,
     compose_framed_screen,
     join_two_columns,
     truncate_ansi_cells,
 )
-from tanukura_tui.gpu import GpuPanel, GpuSample, GpuSource
+from tanukura_tui.rom_genie_view import RomGeniePanel
 from tanukura_tui.spinners import DEFAULT_SPINNER, resolve_spinner, spinner_frame
-from tanukura_tui.tokens import TokenPanel, TokenSample, TokenSource
+from tanukura_tui.tui_config_view import TuiConfigPanel
 from tanukura_tui.ui import (
-    ANSI_BOLD,
     ANSI_RESET,
     compute_pane_gutter,
     fg_hex,
     format_branded_heading,
     get_active_theme,
+    is_tensor_legend_enabled,
     pane_divider,
     render_wagara_canvas,
+    toggle_tensor_legend_visible,
     visual_cell_width,
 )
 
 from tanukura_bento.code_puppy.banner_takeover import SUBTITLE, WORDMARK
-from tanukura_bento.code_puppy.drawer_panels import DRAWER_PANELS, PANEL_CHORDS
+from tanukura_bento.code_puppy.drawer_panels import (
+    DRAWER_FOCUS_KEYS,
+    DRAWER_PANELS,
+    LEGEND_TOGGLE_KEYS,
+    PANEL_CHORDS,
+    PANEL_CYCLE_BACK_KEYS,
+    PANEL_CYCLE_KEYS,
+    PANEL_JUMP_KEYS,
+    PANEL_TABS,
+    format_hotkey_hint,
+    panel_after,
+    panel_at,
+    render_tab_strip,
+    tab_order,
+)
+from tanukura_bento.code_puppy.ui_sfx import play_drawer_result_sfx, play_sfx
 
 __all__ = ["ChatFrame", "DrawerPanel", "MIN_SPLIT_COLUMNS", "ROLE_GLYPHS"]
 
@@ -101,15 +122,19 @@ class ChatFrame:
     drawer: Drawer = field(default_factory=Drawer)
     panels: list[DrawerPanel] = field(default_factory=list)
     _drawer_origin: tuple[int, int] = field(default=(0, DRAWER_TOP_ROW), repr=False)  # set by drawer_rows
-    hidden: set[str] = field(default_factory=set)
-    """Drawer sections the user turned off; a section shows until it is named here."""
+    active_panel: str = DRAWER_PANELS[0]
+    """The tab the drawer shows; a remembered one that no longer exists falls back to the first."""
     spinner: str = DEFAULT_SPINNER
     status: str = "ready"
     prompt: str = ""
-    gpu: GpuPanel | None = None
-    gpu_source: GpuSource | None = None
-    tokens: TokenPanel | None = None
-    token_source: TokenSource | None = None
+    compute: ComputePanel | None = None
+    compute_source: ComputeSource | None = None
+    tts: TtsPanel | None = None
+    rom_genie: RomGeniePanel | None = None
+    emulator: EmulatorPanel | None = None
+    tui_config: TuiConfigPanel | None = None
+    drawer_focus: bool = False
+    """True when `alt+m` has routed keyboard navigation onto the drawer's MENU or EMULATOR."""
     footer_hint: str = "enter send · ctrl+c cancel · wheel scroll · pgup/pgdn drawer"
     notice: str = ""
     """A transient hint that outranks the drawer's in the status row, such as a waiting screenshot."""
@@ -124,6 +149,67 @@ class ChatFrame:
     """Lines scrolled back from the newest transcript row; 0 follows new output."""
     drawer_scroll: int = 0
     """Rows scrolled down inside the drawer, for the rare panel taller than the pane."""
+    _last_compute_poll: float = field(default=-1.0, repr=False)
+
+    def __post_init__(self) -> None:
+        """Give the drawer every tab it will ever need, from the very first frame.
+
+        A panel used to be registered only once it had a sample. On login the remembered tab
+        could then be missing, and `_drawer_content`'s fallback landed on whichever panel
+        happened to register first — tensor, because it is added eagerly by the host. That is
+        why the main screen looked gone and no chord could get back to it. Each panel draws
+        its own empty state ("no compute reading yet"), so an eager tab is a placeholder,
+        not a blank, and the fallback can only ever fire for a panel that was never installed.
+        """
+        if self.compute is not None and not any(panel.id == "tensor" for panel in self.panels):
+            self.add_panel(
+                DrawerPanel(
+                    "tensor",
+                    "TENSOR",
+                    self.compute.render,
+                    render_at=self.compute.render_at,
+                )
+            )
+        if self.tts is None and self.compute is not None and self.compute.console_deck is not None:
+            self.tts = TtsPanel(self.compute.console_deck, clock=self.clock)
+        if self.tts is not None and not any(panel.id == "tts" for panel in self.panels):
+            self.add_panel(
+                DrawerPanel(
+                    "tts",
+                    "TTS",
+                    self.tts.render,
+                    render_at=self.tts.render_at,
+                )
+            )
+        if self.rom_genie is None and self.tts is not None:
+            self.rom_genie = RomGeniePanel(self.tts.deck, clock=self.clock)
+        if self.rom_genie is not None and not any(panel.id == "rom_genie" for panel in self.panels):
+            self.add_panel(
+                DrawerPanel(
+                    "rom_genie",
+                    "ROM GENIE",
+                    self.rom_genie.render,
+                    render_at=self.rom_genie.render_at,
+                )
+            )
+        if self.emulator is not None and not any(panel.id == "emulator" for panel in self.panels):
+            self.add_panel(
+                DrawerPanel(
+                    "emulator",
+                    "EMULATOR",
+                    self.emulator.render,
+                    render_at=self.emulator.render_at,
+                )
+            )
+        if self.tui_config is not None and not any(panel.id == "tui_config" for panel in self.panels):
+            self.add_panel(
+                DrawerPanel(
+                    "tui_config",
+                    "TUI CONFIGURATIONS",
+                    self.tui_config.render,
+                    render_at=self.tui_config.render_at,
+                )
+            )
 
     # -- hooks ---------------------------------------------------------------
 
@@ -144,29 +230,142 @@ class ChatFrame:
     def set_panels(self, *panels: DrawerPanel) -> None:
         self.panels = list(panels)
 
-    def push_gpu(self, *samples: GpuSample) -> None:
-        """Feed the drawer's GPU panel; a no-op until one is attached."""
-        if self.gpu is None or not samples:
+    def push_compute(self, sample: ComputeSample | None) -> None:
+        """Feed the drawer's compute panel; a no-op until one is attached."""
+        if self.compute is None:
             return
-        self.gpu.push(*samples)
-        self._sync_gpu_panel()
+        self.compute.push(sample)
 
-    def push_tokens(self, sample: TokenSample | None) -> None:
-        """Feed the drawer's token panel; a no-op until one is attached."""
-        if self.tokens is None:
-            return
-        self.tokens.push(sample)
-        self._sync_token_panel()
+    def available_panels(self) -> tuple[str, ...]:
+        """The panels the drawer can show, in tab order."""
+        return tab_order(panel.id for panel in self.panels)
 
-    def toggle_panel(self, panel_id: str) -> bool:
-        """Show or hide one drawer section; report whether it is on now."""
-        if panel_id in self.hidden:
-            self.hidden.discard(panel_id)
-        else:
-            self.hidden.add(panel_id)
-        self._sync_gpu_panel()
-        self._sync_token_panel()
-        return panel_id not in self.hidden
+    def _sync_focus_flags(self) -> None:
+        deck = self.tts.deck if self.tts is not None else (self.compute.console_deck if self.compute is not None else None)
+        if deck is not None:
+            deck.focused = self.drawer_focus and self.active_panel == "tts"
+        if self.rom_genie is not None:
+            self.rom_genie.focused = self.drawer_focus and self.active_panel == "rom_genie"
+        if self.emulator is not None:
+            self.emulator.focused = self.drawer_focus and self.active_panel == "emulator"
+        if self.tui_config is not None:
+            self.tui_config.focused = self.drawer_focus and self.active_panel == "tui_config"
+
+    def set_drawer_focus(self, focused: bool) -> bool:
+        """Route keyboard navigation into the active drawer panel (`TTS`, `ROM GENIE`, or `EMULATOR`), or back to chat."""
+        self.drawer_focus = bool(focused)
+        if self.drawer_focus:
+            self.drawer.visible = True
+            if self.active_panel == "tensor" and "tts" in self.available_panels():
+                self.active_panel = "tts"
+                self.drawer_scroll = 0
+        self._sync_focus_flags()
+        return self.drawer_focus
+
+    def toggle_drawer_focus(self) -> bool:
+        """Toggle interactive keyboard focus on the drawer (`alt+m`)."""
+        return self.set_drawer_focus(not self.drawer_focus)
+
+    def handle_drawer_focus_key(self, key: str, data: str = "") -> bool:
+        """Deliver a key to the focused drawer `TTS`, `ROM GENIE`, or `EMULATOR`; `Esc` returns to chat."""
+        if not self.drawer_focus:
+            return False
+        self._sync_focus_flags()
+        result: str | None = None
+        if self.active_panel == "emulator" and self.emulator is not None:
+            result = self.emulator.handle_key(key, data)
+        elif self.active_panel == "tui_config" and self.tui_config is not None:
+            result = self.tui_config.handle_key(key, data)
+        elif self.active_panel == "rom_genie" and self.rom_genie is not None:
+            result = self.rom_genie.handle_key(key, data)
+        elif self.active_panel == "tts" and self.tts is not None:
+            result = self.tts.handle_key(key, data)
+        elif key.lower() in ("escape", "esc"):
+            result = "unfocus"
+        if result == "unfocus":
+            play_drawer_result_sfx(result)
+            self.set_drawer_focus(False)
+            return True
+        if result == "open-emulator" and "emulator" in self.available_panels():
+            play_drawer_result_sfx(result)
+            self.select_panel("emulator")
+            self.set_drawer_focus(True)
+            return True
+        play_drawer_result_sfx(result)
+        return True
+
+    def select_panel(self, panel_id: str) -> bool:
+        """Show one panel behind the tab strip; `False` when the drawer has no such panel."""
+        if panel_id not in self.available_panels():
+            return False
+        self.active_panel = panel_id
+        self.drawer_scroll = 0  # a tab that was scrolled starts again from its top
+        self._sync_focus_flags()
+        return True
+
+    def cycle_panel(self, step: int = 1) -> str | None:
+        """Move `step` tabs along, wrapping; `None` when the drawer has no tabs at all."""
+        chosen = panel_after(self.available_panels(), self.active_panel, step)
+        if chosen is None:
+            return None
+        self.select_panel(chosen)
+        return chosen
+
+    def jump_panel(self, index: int) -> str | None:
+        """Select tab `index` (0-based); `None` when there is no such tab."""
+        chosen = panel_at(self.available_panels(), index)
+        if chosen is None:
+            return None
+        self.select_panel(chosen)
+        return chosen
+
+    def panel_key(self, key: str) -> bool:
+        """Apply a drawer panel chord (`alt+y` cycles tabs, `alt+m` toggles MENU/EMULATOR focus).
+
+        Consumed chords never fall through to pax as prompt text and open the drawer so the
+        effect is immediately visible.
+        """
+        if key in DRAWER_FOCUS_KEYS:
+            focused = self.toggle_drawer_focus()
+            play_sfx("select" if focused else "back")
+            return True
+        if key in LEGEND_TOGGLE_KEYS:
+            if not is_tensor_legend_enabled():
+                return False
+            shown = toggle_tensor_legend_visible()
+            self.drawer.visible = True
+            play_sfx("select" if shown else "back")
+            return True
+        handled = False
+        for chord, panel_id in PANEL_CHORDS:
+            if key == chord:
+                self.select_panel(panel_id)
+                handled = True
+                break
+        if not handled:
+            if key in PANEL_CYCLE_KEYS:
+                self.cycle_panel(1)
+                handled = True
+            elif key in PANEL_CYCLE_BACK_KEYS:
+                self.cycle_panel(-1)
+                handled = True
+            elif key in PANEL_JUMP_KEYS:
+                self.jump_panel(PANEL_JUMP_KEYS.index(key))
+                handled = True
+        if handled:
+            self.drawer.visible = True
+            self._sync_focus_flags()
+            play_sfx("nav")
+        return handled
+
+    def tab_strip(self, width: int) -> str:
+        """The drawer's tab row: each available panel's short name, the active one bracketed.
+
+        A panel the table does not know yet is named by its own title, so a host or a
+        cartridge gets a readable tab without editing `drawer_panels`.
+        """
+        labels = {panel.id: panel.title for panel in self.panels if panel.id not in PANEL_TABS and panel.title}
+        return render_tab_strip(self.available_panels(), self.active_panel, width, labels)
 
     def set_status(self, status: str) -> None:
         self.status = status
@@ -205,11 +404,14 @@ class ChatFrame:
         chord per section turns that section on or off. Plain characters stay text.
         """
         if drawer_key(self.drawer, key):
+            if not self.drawer.visible:
+                self.set_drawer_focus(False)
             return "drawer"
-        for chord, panel_id in PANEL_CHORDS:
-            if key == chord:
-                self.toggle_panel(panel_id)
-                return "panel"
+        if self.panel_key(key):
+            return "panel"
+        if self.drawer_focus:
+            self.handle_drawer_focus_key(key)
+            return "panel"
         if key == Key.SCROLL_UP:
             self.scroll_back()
             return "scroll"
@@ -252,8 +454,12 @@ class ChatFrame:
 
     def spinner_row(self, width: int) -> str:
         """The footer's first row: the spinner, the status, and the drawer's state — or the notice."""
-        right_text = self.notice or self.drawer.hint()
-        right = f"{default_role_sgr('muted')}{right_text}{ANSI_RESET}"
+        if self.notice:
+            right = f"{default_role_sgr('muted')}{self.notice}{ANSI_RESET}"
+        elif not self.drawer.visible:
+            right = format_hotkey_hint("ctrl+d", "Open Drawer")
+        else:
+            right = format_hotkey_hint("ctrl+d", f"drawer {self.drawer.percent}%")
         return truncate_ansi_cells(_pad_between(self._status_line(width), right, width), width)
 
     def status_rows(self, width: int) -> list[str]:
@@ -295,67 +501,77 @@ class ChatFrame:
 
     def _poll_sources(self) -> None:
         """Fetch whatever the drawer graphs; a source that fails is simply skipped."""
-        self._poll_gpu()
-        self._poll_tokens()
-
-    def _poll_gpu(self) -> None:
-        """Fetch fresh samples, and show the drawer once there is something to graph."""
-        if self.gpu is None:
+        if self.compute is None:
             return
-        self.gpu.poll(self.gpu_source)
-        self._sync_gpu_panel()
+        self.compute.poll(self.compute_source)
+        if self.compute.console_deck is not None:
+            try:
+                from tanukura_bento.code_puppy.cartridge_runtime import sync_deck_activity
 
-    def _poll_tokens(self) -> None:
-        """Read the live counters, and show the token section once there is a reading."""
-        if self.tokens is None:
-            return
-        self.tokens.poll(self.token_source)
-        self._sync_token_panel()
-
-    def _sync_gpu_panel(self) -> None:
-        """Register the GPU drawer on its first sample: until then the drawer is pure canvas."""
-        if self.gpu is not None and self.gpu.devices() and not any(p.id == "gpu" for p in self.panels):
-            self.add_panel(DrawerPanel("gpu", "GPU · sparks", self.gpu.render))
-
-    def _sync_token_panel(self) -> None:
-        """Register the token drawer on its first reading, the same way."""
-        if self.tokens is not None and self.tokens.latest() is not None and not any(p.id == "tokens" for p in self.panels):
-            self.add_panel(DrawerPanel("tokens", "tokens · context", self.tokens.render))
+                sync_deck_activity(self.compute.console_deck)
+            except Exception:  # noqa: BLE001 - activity readout must never disturb the drawer
+                pass
 
     def _drawer_content(self, width: int, height: int) -> list[str]:
-        """Sections stacked in the drawer, each given the room that is left."""
+        """The tab strip, then the active panel's body in whatever room is left.
+
+        The strip *is* the heading — naming the panel twice would cost the row its own
+        sparklines need on a narrow terminal, where the drawer is 22 cells and the panel
+        slot is three rows tall. One panel at a time, not a stack: that is what keeps a
+        fourth panel readable. Tab order is `DRAWER_PANELS` first so `tensor` and
+        `compute` keep their places however the host registered them.
+        """
         if not self.drawer.visible or height <= 0:
             return []
-        heading = f"{default_role_sgr('focus')}{ANSI_BOLD}"
-        rows: list[str] = []
-        # DRAWER_PANELS order, not insertion order: gpu/tokens are added lazily on their first
-        # sample, and the greedy tensor section must stay last so it only takes what is left.
-        order = {pid: i for i, pid in enumerate(DRAWER_PANELS)}
-        for panel in sorted(self.panels, key=lambda p: order.get(p.id, len(order))):
-            if panel.id in self.hidden:
-                continue
-            room = height - len(rows)
-            if room <= 0:
-                break
-            rows.append(f"{heading}{panel.title}{ANSI_RESET}")
-            if panel.render_at is not None:
-                dx, dy = self._drawer_origin
-                body = panel.render_at(width, max(0, room - 1), (dx, dy + len(rows) - self.drawer_scroll))
-            else:
-                body = panel.render(width, max(0, room - 1))
-            rows.extend(list(body)[: room - 1])
-            if len(rows) < height:
-                rows.append("")
-        return rows
+        order = self.available_panels()
+        if not order:
+            return []
+        if self.active_panel not in order:
+            # Self-healing for a stale `config.json`, not a race: the host registers every tab
+            # eagerly, so a panel can only be missing here when it was never installed. Reading
+            # a panel that is merely still empty as "missing" is what used to steal the tab back
+            # to whichever panel sampled first, and made every chord look dead.
+            self.active_panel = order[0]
+        panel = next((candidate for candidate in self.panels if candidate.id == self.active_panel), None)
+        if panel is None:
+            return []
+        rows: list[str] = [self.tab_strip(width)]
+        room = height - 1
+        if room <= 0:
+            return rows[:height]
+        if panel.render_at is not None:
+            dx, dy = self._drawer_origin
+            body = panel.render_at(width, room, (dx, dy + len(rows) - self.drawer_scroll))
+        else:
+            body = panel.render(width, room)
+        rows.extend(list(body)[:room])
+        return rows[:height]
 
     def drawer_hint_row(self, width: int) -> str:
-        """The drawer's own chord list, on its bottom row, shedding whole items until it fits."""
-        parts = [*self.drawer.key_parts(), *(f"{key_label(chord)} {panel}" for chord, panel in PANEL_CHORDS)]
-        text = " · ".join(parts)
-        while len(parts) > 1 and visual_cell_width(text) > width:
-            parts.pop()
-            text = " · ".join(parts)
-        return _pad(truncate_ansi_cells(f"{default_role_sgr('muted')}{text}{ANSI_RESET}", width), width)
+        """The drawer's own chord list on its bottom row: hotkeys in cream, actions in red."""
+        if self.drawer_focus:
+            items: list[tuple[str, str]] = [
+                ("esc", "chat"),
+                ("↑/↓", "move"),
+                ("enter", "select"),
+                (key_label(PANEL_CYCLE_KEYS[0]), "tab"),
+            ]
+        else:
+            items = [
+                ("ctrl+d", "drawer"),
+                ("alt←/→", "width"),
+                (key_label(PANEL_CYCLE_KEYS[0]), "tab"),
+                (key_label(DRAWER_FOCUS_KEYS[0]), "menu"),
+            ]
+            if self.active_panel == "tensor" and is_tensor_legend_enabled():
+                items.append((key_label(LEGEND_TOGGLE_KEYS[0]), "show/hide legend"))
+        sep = f"{default_role_sgr('muted')} · {ANSI_RESET}"
+        styled = [format_hotkey_hint(k, act) for k, act in items]
+        text = sep.join(styled)
+        while len(styled) > 1 and visual_cell_width(text) > width:
+            styled.pop()
+            text = sep.join(styled)
+        return _pad(truncate_ansi_cells(text, width), width)
 
     def drawer_lines(self, width: int, height: int) -> list[str]:
         """The drawer windowed by `drawer_scroll`; panels compact to fit, so it rarely scrolls."""
@@ -465,6 +681,10 @@ class ChatFrame:
         total = int(width)
         if height <= 0 or not self.splits(total):
             return None
+        now = self.clock()
+        if self._last_compute_poll < 0.0 or (now - self._last_compute_poll) >= 0.4:
+            self._last_compute_poll = now
+            self._poll_sources()
         left_width, drawer_w = self.pane_widths(total)
         divider = pane_divider(total)
         return left_width, [f"{divider}{row}" for row in self.drawer_column(drawer_w, height)]

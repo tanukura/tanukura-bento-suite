@@ -9,7 +9,7 @@ import types
 
 import pytest
 from tanukura_tui.engine import ANIM_FRAME_S
-from tanukura_tui.gpu import GpuPanel, GpuSample
+from tanukura_tui.compute import ComputeDevice, ComputePanel, ComputeSample
 from tanukura_tui.ui import visual_cell_width
 
 from tanukura_bento.code_puppy.bento_editor import (
@@ -160,7 +160,7 @@ class _SizedEditor(_FakeEditor):
 def _editor(frame: ChatFrame | None = None, **overrides) -> BentoEditorMixin:
     """A Bento editor over the stand-in, on a fresh shared frame unless one is given."""
     overrides.setdefault("panel", lambda glyph: (f"pax panel {glyph}",))
-    set_frame(frame if frame is not None else ChatFrame(gpu=GpuPanel()))
+    set_frame(frame if frame is not None else ChatFrame(compute=ComputePanel()))
     return bento_editor_class(_FakeEditor)(console=_Console(), output=_Output(), **overrides)
 
 
@@ -329,7 +329,7 @@ def test_the_surface_is_told_the_chat_width() -> None:
 
 def test_paxes_frame_sees_the_chat_width_and_the_real_console_back() -> None:
     """`frame()` builds its rows from `console.size`, so it must wrap and scroll in the left pane."""
-    set_frame(ChatFrame(gpu=GpuPanel()))
+    set_frame(ChatFrame(compute=ComputePanel()))
     editor = bento_editor_class(_SizedEditor)(console=_Console(), output=_Output(), panel=lambda glyph: (glyph,))
     assert editor.frame() == ("pax editor 71",)
     assert editor.console.size == (120, 40)
@@ -348,7 +348,7 @@ def test_closing_the_drawer_hands_pax_the_whole_width_back() -> None:
 
 def test_a_narrow_terminal_keeps_the_drawer_in_the_panel() -> None:
     """Too little room for two panes is no reason to lose the drawer; it rides above the editor."""
-    set_frame(ChatFrame(gpu=GpuPanel()))
+    set_frame(ChatFrame(compute=ComputePanel()))
     editor = bento_editor_class(_FakeEditor)(
         console=_Console(size=(50, 20)), output=_Output(), panel=lambda glyph: (glyph,)
     )
@@ -365,12 +365,12 @@ def test_an_idle_drawer_is_the_canvas_down_the_right_hand_column() -> None:
     left_width, rows = split
     assert len(rows) == 39
     assert all(visual_cell_width(row) == 120 - left_width for row in rows)
-    assert not any("GPU · sparks" in _strip(row) for row in rows)
+    assert not any("compute · devices" in _strip(row) for row in rows)
 
 
-def test_the_gpu_panel_is_drawn_in_the_right_hand_column() -> None:
+def test_the_compute_panel_is_drawn_in_the_right_hand_column() -> None:
     editor = _editor()
-    editor.bento.push_gpu(GpuSample("gpu0", utilisation=42))
+    editor.bento.push_compute(ComputeSample(devices=(ComputeDevice("gpu0", sm_pct=42),)))
     editor.paint()
     assert "gpu0" in _strip(editor.output.output.writes[-1])
 

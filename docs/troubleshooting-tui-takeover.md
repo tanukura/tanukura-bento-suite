@@ -175,34 +175,66 @@ never paused.
 
 ## The drawer: what it shows, and the chords that move it
 
-The drawer is a stack of sections. Each section is registered the first time it has something
-to say, so an idle session shows the Wagara canvas rather than an empty graph.
+The drawer is a strip of tabs over a panel. Every tab exists from the first frame, so an
+idle session shows `GPU` and its empty state ("no GPU samples yet") rather than nothing —
+a tab that only appeared once it had data used to leave a remembered tab missing, and the
+fallback then landed on whichever panel registered first.
 
-| section | what it draws | where the numbers come from |
+| tab | what it draws | where the numbers come from |
 | --- | --- | --- |
 | `gpu` | utilisation, memory pressure and temperature sparks per card | `nvidia-smi`, through `telemetry.GpuPoller` |
 | `tokens` | context pressure, `~tok/s` throughput, the last turn's output and cost | pax's own `Status`, read every frame |
+| `tensor` | the Tanukura Tensor panel, when the add-on is installed | the `tanukura-tensor` bridge |
 
 | chord | what it does |
 | --- | --- |
 | `ctrl+d` | open/close the drawer — on an empty prompt; with text it stays pax's forward delete |
 | `alt+←` / `alt+→` | widen / narrow it, in 5% steps inside 20%–50% — the drawer is on the right, so the divider moves left to give it room |
-| `ctrl+f` | show or hide the GPU section |
-| `ctrl+t` | show or hide the token section |
+| `alt+y` | cycle the tabs, wrapping — the one chord that reaches every dashboard and comes back to the main one |
+| `ctrl+f` / `ctrl+t` | jump straight to the GPU / token tab |
+| `ctrl+pgdn` / `alt+]` | next tab, wrapping |
+| `ctrl+pgup` / `alt+[` | previous tab, wrapping |
+| `ctrl+1` … `ctrl+9` | jump to the nth tab; a number past the last tab does nothing |
+
+A tab chord also **opens** the drawer. Picking a tab on a closed drawer used to change
+nothing you could see, which is exactly what a dead key looks like.
+
+The drawer shows **one panel at a time** behind a tab strip, not a stack. Stacking was fine
+with three sections, but the planned Easel and Relay panels would have left nothing readable
+in the drawer's 22 cells at 66 columns, so a chord now *selects* a tab instead of hiding a
+stacked section. The strip is windowed: at 22 cells `GPU [TOKENS] TENSOR` fits, and when a
+fourth panel arrives the tabs nearest the active one are kept so the active tab is never the
+one that gets clipped.
+
+`alt+y`, not `ctrl+y`: pax owns `ctrl+y` as redo, and a chord that also edited the draft would
+be a trap. A recognised tab chord is consumed even when the tab it names has nothing to show
+yet, so it can never fall through and land in the prompt as text.
+
+### The draw call must never fetch
+
+`TensorPanel.render` reads `TensorFeed.latest()`, never `TensorFeed.poll()`. `render` runs on
+the UI thread, so a GET there is a freeze you feel as a stutter in every animation — and one
+that even swallows keystrokes. The feed's throttled GETs run on a daemon thread started once
+(`TensorFeed.start()`, idempotent); `poll()` remains the inline fetch for a command that is
+already waiting on the answer. If the drawer ever stutters again, the first thing to check is
+whether a panel's `render` grew a network call.
 
 The chord row sits on the drawer's own bottom row and sheds items from the end as the column
-narrows, so the toggle is always named and the rest appears as soon as there is room. Plain
-`+`/`-` resize nothing: they are characters in the draft, and a screen that also resized on
-them would fight the person typing.
+narrows, so the drawer's own chords are always named and the rest appears as soon as there is
+room. Plain `+`/`-` resize nothing: they are characters in the draft, and a screen that also
+resized on them would fight the person typing.
 
-Sections are painted over the Wagara canvas, not stacked in front of it: the canvas is drawn
-for the drawer's whole body every frame and a section covers its top rows. Hiding a section
-therefore reveals more background rather than resizing it, so the pattern underneath never
-jumps when a section comes or goes.
+The active tab is remembered in `config.json` (`settings.active_drawer_panel`) and comes back
+next session. If that panel was never installed — an add-on was removed, say — the drawer
+falls back to the first tab rather than showing nothing. A panel that is merely still empty is
+*not* missing: every tab exists from the first frame, so the fallback cannot race a panel that
+has not sampled yet (that race is what used to steal the tab back to `tensor` and make every
+chord look dead).
 
-What is hidden is remembered in `config.json` (`settings.hidden_drawer_panels`) — the
-**hidden** set, not the shown one, so a section added in a later version appears on its own
-instead of hiding until the config learns about it.
+Panels are painted over the Wagara canvas, not stacked in front of it: the canvas is drawn for
+the drawer's whole body every frame and a panel covers its top rows. Switching tabs therefore
+reveals more background rather than resizing it, so the pattern underneath never jumps when a
+panel comes or goes.
 
 ### Where the numbers come from
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import threading
 import time
 import urllib.request
 from collections.abc import Callable
@@ -51,7 +52,14 @@ def _fetch(url: str, timeout: float) -> dict:
 
 
 class TensorFeed:
-    """Throttled poller: at most one GET per `min_interval_s`; keeps the last good snapshot."""
+    """Throttled poller: at most one GET per `min_interval_s`; keeps the last good snapshot.
+
+    Two ways to read it, and the difference matters. `poll()` fetches inline — right for a
+    command that is already waiting on the answer. `latest()` never touches the network —
+    right for a draw call, because the drawer renders on the UI thread and a GET there is a
+    freeze the user feels as a stutter in every animation. `start()` runs the throttled GETs
+    on a daemon thread so `latest()` has something fresh to hand back.
+    """
 
     def __init__(self, url: str | None = None, *, min_interval_s: float = 2.0, timeout_s: float = 0.4,
                  fetch: Callable[[str, float], dict] | None = None, clock: Callable[[], float] = time.monotonic):
@@ -61,14 +69,50 @@ class TensorFeed:
         self._next = 0.0
         self.snapshot: dict | None = None
         self.error = ""
+        self._lock = threading.Lock()  # the worker writes, the draw call reads
+        self._stopping = threading.Event()
+        self._worker: threading.Thread | None = None
 
     @property
     def enabled(self) -> bool:
         return self.url.strip().lower() not in ("off", "0", "false", "none", "")
 
+    # -- background refresh --------------------------------------------------
+
+    def start(self) -> bool:
+        """Begin refreshing on a daemon thread; `False` when there is nothing to refresh.
+
+        Idempotent: the drawer asks on every paint, and a second thread per frame would be
+        its own kind of stutter. A disabled feed (`off`) gets no thread at all.
+        """
+        if not self.enabled or self._worker is not None:
+            return False
+        self._stopping.clear()
+        self._worker = threading.Thread(target=self._refresh_forever, name="tensor-feed", daemon=True)
+        self._worker.start()
+        return True
+
+    def stop(self) -> None:
+        """Ask the worker to finish; it exits after the fetch it is in, and never joins."""
+        self._stopping.set()
+        self._worker = None
+
+    def _refresh_forever(self) -> None:
+        """One fetch at once, then one per `min_interval_s` until `stop()`."""
+        while not self._stopping.is_set():
+            self.poll(force=True)
+            if self._stopping.wait(self.min_interval_s):
+                return
+
+    def latest(self) -> dict | None:
+        """The last snapshot, with no network call: what a draw call may safely use."""
+        with self._lock:
+            return self.snapshot
+
     def poll(self, *, force: bool = False) -> dict | None:
         if not self.enabled:
-            self.error = "disabled"
+            with self._lock:
+                self.error = "disabled"
             return None
         now = self._clock()
         if not force and now < self._next:
@@ -77,12 +121,15 @@ class TensorFeed:
         try:
             data = self._fetch(self.url, self.timeout_s)
         except Exception as exc:  # noqa: BLE001 - offline service = offline badge, never an exception in the prompt
-            self.error, self.snapshot = type(exc).__name__, None
+            with self._lock:
+                self.error, self.snapshot = type(exc).__name__, None
             return None
         if not isinstance(data, dict) or "targets" not in data:
-            self.error, self.snapshot = "starting" if isinstance(data, dict) else "bad payload", None
+            with self._lock:
+                self.error, self.snapshot = "starting" if isinstance(data, dict) else "bad payload", None
             return None
-        self.error, self.snapshot = "", normalize(data)
+        with self._lock:
+            self.error, self.snapshot = "", normalize(data)
         return self.snapshot
 
 

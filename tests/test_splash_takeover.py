@@ -41,9 +41,11 @@ def _fresh_state():
     """The caption swap is module state; every test starts before the finale."""
     takeover._STATE["finale"] = False
     takeover._STATE["caption"] = None
+    takeover._STATE["finale_tick"] = None
     yield
     takeover._STATE["finale"] = False
     takeover._STATE["caption"] = None
+    takeover._STATE["finale_tick"] = None
 
 
 @pytest.mark.parametrize("size", [(79, 24), (46, 22), (120, 40), (12, 6), (47, 8)])
@@ -61,7 +63,10 @@ def test_the_finale_is_the_sum_of_its_phases() -> None:
         takeover.GLITCH_TICKS
         + takeover.SLASH_TICKS
         + takeover.CONVERGE_TICKS
+        + takeover.TAKEOVER_TICKS
         + takeover.HOLD_TICKS
+        + takeover.HANKO_TICKS
+        + takeover.FADEOUT_TICKS
     )
 
 
@@ -71,28 +76,169 @@ def test_the_blade_cuts_across_the_stage() -> None:
     assert any(glyph == "╲" for glyph, _ in canvas.cells.values())
 
 
-def test_the_wordmark_settles_in_position() -> None:
+def test_the_wordmark_starts_in_code_puppy_colours() -> None:
     canvas = FakeCanvas(79, 24)
-    takeover.tanukura_finale(canvas, takeover.FINALE_TICKS - 1)
+    converge_end = (
+        takeover.GLITCH_TICKS + takeover.SLASH_TICKS + takeover.CONVERGE_TICKS - 1
+    )
+    takeover.tanukura_finale(canvas, converge_end)
+    mark = takeover._wordmark(canvas)
+    assert mark is not None
+    word_colours = {
+        colour
+        for (x, y), (_, colour) in canvas.cells.items()
+        if mark.left <= x < mark.left + mark.width
+        and mark.top <= y < mark.top + takeover.LETTER_HEIGHT
+    }
+    assert word_colours <= set(takeover.RAMP) | {takeover.YELLOW}
+    assert word_colours & set(takeover.RAMP)
+
+
+def test_takeover_glitches_wordmark_and_surroundings_in_reds_and_cream() -> None:
+    canvas = FakeCanvas(79, 24)
+    mid_takeover = (
+        takeover.GLITCH_TICKS
+        + takeover.SLASH_TICKS
+        + takeover.CONVERGE_TICKS
+        + takeover.TAKEOVER_TICKS // 2
+    )
+    takeover.tanukura_finale(canvas, mid_takeover)
+    mark = takeover._wordmark(canvas)
+    assert mark is not None
+
+    word_colours = set()
+    outside_colours = set()
+    for (x, y), (_, colour) in canvas.cells.items():
+        in_word = (
+            mark.left <= x < mark.left + mark.width
+            and mark.top <= y < mark.top + takeover.LETTER_HEIGHT
+        )
+        if in_word:
+            word_colours.add(colour)
+        elif y != mark.top + takeover.LETTER_HEIGHT + 1:
+            outside_colours.add(colour)
+
+    reds = set(takeover.TANUKURA_REDS)
+    creams = set(takeover.TANUKURA_CREAMS)
+    assert word_colours & reds
+    assert word_colours & creams
+    assert outside_colours & reds
+    assert outside_colours & creams
+
+
+def test_the_wordmark_settles_in_full_tanukura_red() -> None:
+    canvas = FakeCanvas(79, 24)
+    settled_tick = takeover._HANKO_START - 1
+    takeover.tanukura_finale(canvas, settled_tick)
     rows = canvas.plain()
     mark = takeover._wordmark(canvas)
     assert mark is not None
     for row in range(takeover.LETTER_HEIGHT):
         expected = "".join(mark.glyphs[letter][row] + " " * mark.gap for letter in takeover.WORD)
         assert rows[mark.top + row][mark.left : mark.left + len(expected)] == expected
+    word_colours = {
+        colour
+        for (x, y), (_, colour) in canvas.cells.items()
+        if mark.top <= y < mark.top + takeover.LETTER_HEIGHT
+    }
+    assert word_colours
+    assert word_colours <= set(takeover.TANUKURA_REDS)
+    # Clean hold: nothing outside the wordmark and its underline.
+    allowed_rows = set(range(mark.top, mark.top + takeover.LETTER_HEIGHT)) | {
+        mark.top + takeover.LETTER_HEIGHT + 1
+    }
+    assert all(y in allowed_rows for _, y in canvas.cells)
 
 
 def test_the_wordmark_is_underlined_once_settled() -> None:
     canvas = FakeCanvas(79, 24)
-    takeover.tanukura_finale(canvas, takeover.FINALE_TICKS - 1)
+    settled_tick = takeover._HANKO_START - 1
+    takeover.tanukura_finale(canvas, settled_tick)
     mark = takeover._wordmark(canvas)
     assert mark is not None
     row = canvas.plain()[mark.top + takeover.LETTER_HEIGHT + 1]
     assert row[mark.left : mark.left + mark.width] == "─" * mark.width
 
 
+def test_hanko_seal_obliterates_inside_outward_into_static() -> None:
+    """The vermilion 狸蔵 hanko seal stamps in, obliterates inside-outward, and dissolves into static."""
+    locked = FakeCanvas(79, 24)
+    takeover.tanukura_finale(locked, takeover._HANKO_START + 8)
+    sealed_cells = takeover._hanko_cells(locked)
+    inner_coords = {(x, y) for x, y, r, *_ in sealed_cells if r < 0.50}
+    ring_coords = {(x, y) for x, y, r, _, _, is_ring in sealed_cells if is_ring}
+    assert inner_coords and ring_coords
+    # Locked hanko seal renders both core and rim solid in vermilion lacquer + carved cream `狸 倉`.
+    assert all(locked.cells[pt][0] == "█" for pt in inner_coords)
+    assert all(locked.cells[pt][0] == "█" for pt in ring_coords)
+    assert any(col == takeover.HANKO_RED for _, col in locked.cells.values())
+    assert any(col == takeover.CREAM for _, col in locked.cells.values())
+    styled = takeover._hanko_styled_cells(locked)
+    glyph_xs = [x for x, _y, _r, _dx, _dy, _rim, kind in styled if kind == "glyph"]
+    mid_x = locked.width // 2
+    assert any(x < mid_x for x in glyph_xs) and any(x > mid_x for x in glyph_xs)
+
+    # Mid-obliteration: inner core (`r < 0.50`) is already obliterated while outer ring still holds solid `█`!
+    mid = FakeCanvas(79, 24)
+    takeover.tanukura_finale(mid, takeover._HANKO_START + 38)
+    intact_inner = sum(1 for pt in inner_coords if mid.cells.get(pt, (" ", ""))[0] == "█")
+    intact_ring = sum(1 for pt in ring_coords if mid.cells.get(pt, (" ", ""))[0] == "█")
+    assert intact_inner / len(inner_coords) < 0.30
+    assert intact_ring / len(ring_coords) > 0.75
+
+    # Late hanko phase dissolves completely into full-stage static before fading to black.
+    storm = FakeCanvas(79, 24)
+    takeover.tanukura_finale(storm, takeover._HANKO_START + 66)
+    assert storm.cells
+    assert any(g in takeover.NOISE for g, _ in storm.cells.values())
+
+
+def test_the_finale_glitch_fades_out_to_blank() -> None:
+    fade_start = takeover.FINALE_TICKS - takeover.FADEOUT_TICKS
+    settled = FakeCanvas(79, 24)
+    early_fade = FakeCanvas(79, 24)
+    late_fade = FakeCanvas(79, 24)
+    final_frame = FakeCanvas(79, 24)
+
+    takeover.tanukura_finale(settled, fade_start - 1)
+    takeover.tanukura_finale(early_fade, fade_start + 2)
+    takeover.tanukura_finale(late_fade, takeover.FINALE_TICKS - 4)
+    takeover.tanukura_finale(final_frame, takeover.FINALE_TICKS - 1)
+
+    assert early_fade.cells
+    assert len(late_fade.cells) < len(early_fade.cells)
+    assert not final_frame.cells
+
+
+def test_basic_colour_registration_covers_all_finale_colours() -> None:
+    basic = {
+        takeover.BLUE: 94,
+        takeover.CYAN: 36,
+        takeover.GREEN: 32,
+        takeover.YELLOW: 33,
+        takeover.RED: 31,
+        takeover.ORCHID: 95,
+        takeover.GREY: 90,
+        takeover.CHARCOAL: 90,
+        takeover.GRAPHITE: 90,
+    }
+    fake_colors = types.SimpleNamespace(BASIC=basic)
+    takeover._register_basic_colours(fake_colors)
+
+    used: set[str] = set()
+    for tick in range(takeover.FINALE_TICKS):
+        canvas = FakeCanvas(79, 24)
+        takeover._STATE["finale"] = True
+        takeover._STATE["finale_tick"] = tick
+        takeover.tanukura_finale(canvas, tick)
+        takeover.tanukura_caption(canvas, tick)
+        used.update(colour for _, colour in canvas.cells.values())
+
+    assert used <= set(basic)
+
+
 def test_frames_are_deterministic() -> None:
-    for tick in (0, 9, 21, 33, 47, 61, 79):
+    for tick in (0, 9, 21, 33, 55, 68, 86, 104, takeover.FINALE_TICKS - 1):
         first, second = FakeCanvas(79, 24), FakeCanvas(79, 24)
         takeover.tanukura_finale(first, tick)
         takeover.tanukura_finale(second, tick)
@@ -141,6 +287,25 @@ def test_the_caption_keeps_code_puppys_until_the_finale() -> None:
     takeover.tanukura_caption(canvas, 5)
     assert painted == [5]
     assert "".join(canvas.plain()[canvas.height - 2]).strip() == takeover.CAPTION
+
+
+def test_the_caption_transitions_and_fades_out_with_the_finale() -> None:
+    takeover._STATE["finale"] = True
+
+    converge = FakeCanvas(79, 24)
+    takeover._STATE["finale_tick"] = takeover.GLITCH_TICKS + takeover.SLASH_TICKS + 4
+    takeover.tanukura_caption(converge, 10)
+    assert {c for _, c in converge.cells.values()} <= set(takeover.RAMP) | {takeover.YELLOW}
+
+    settled = FakeCanvas(79, 24)
+    takeover._STATE["finale_tick"] = takeover._HANKO_START - 1
+    takeover.tanukura_caption(settled, 10)
+    assert {c for _, c in settled.cells.values()} == {takeover.VERMILION}
+
+    faded = FakeCanvas(79, 24)
+    takeover._STATE["finale_tick"] = takeover.FINALE_TICKS - 1
+    takeover.tanukura_caption(faded, 10)
+    assert not faded.cells
 
 
 def test_install_patches_the_splash_and_plays_the_finale(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -261,3 +426,233 @@ def test_the_pup_shim_skips_itself_without_code_puppy(
     )
 
     assert meta == {"installed": False, "reason": "Code Puppy (`pup`) not found on PATH"}
+
+
+def test_synthesize_finale_wav_is_valid_16bit_pcm_synced_to_phases() -> None:
+    import array
+    import io
+    import wave
+
+    wav_bytes = takeover.synthesize_finale_wav()
+    assert wav_bytes[:4] == b"RIFF"
+    assert wav_bytes == takeover.synthesize_finale_wav()  # deterministic
+
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        assert wf.getnchannels() == 1
+        assert wf.getsampwidth() == 2
+        sr = wf.getframerate()
+        assert sr == takeover.AUDIO_SAMPLE_RATE
+        raw = wf.readframes(wf.getnframes())
+
+    samples = array.array("h")
+    samples.frombytes(raw)
+    if sys.byteorder == "big":
+        samples.byteswap()
+
+    expected_frames = int(round(takeover.FINALE_TICKS * takeover.FRAME_SECONDS * sr))
+    assert len(samples) == expected_frames
+
+    # Safe headroom: clearly audible volume, never near clipping.
+    peak = max(abs(s) for s in samples)
+    assert 2000 < peak <= int(0.60 * 32767)
+
+    # Every active phase has audible signal, and the final two frames end in silence.
+    def _slice_peak(start_tick: int, end_tick: int) -> int:
+        a = int(start_tick * takeover.FRAME_SECONDS * sr)
+        b = min(len(samples), int(end_tick * takeover.FRAME_SECONDS * sr))
+        return max(abs(s) for s in samples[a:b])
+
+    assert _slice_peak(0, takeover.GLITCH_TICKS) > 500
+    assert _slice_peak(takeover._SLASH_START, takeover._CONVERGE_START) > 1000
+    assert _slice_peak(takeover._CONVERGE_START, takeover._TAKEOVER_START) > 300
+    assert _slice_peak(takeover._TAKEOVER_START, takeover._HOLD_START) > 1000
+    assert _slice_peak(takeover._HOLD_START, takeover._FADEOUT_START) > 1000
+    assert _slice_peak(takeover._FADEOUT_START, takeover._FADEOUT_START + 6) > 400
+    assert _slice_peak(takeover.FINALE_TICKS - 2, takeover.FINALE_TICKS) == 0
+
+
+def test_sound_guardrails_respect_env_and_headless_sessions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for var in (
+        "TANUKURA_NO_SPLASH_SOUND",
+        "TANUKURA_NO_SPLASH_TAKEOVER",
+        "PYTEST_CURRENT_TEST",
+        "CI",
+        "SSH_CONNECTION",
+        "SSH_TTY",
+        "TERM",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    assert takeover._sound_enabled() is True
+
+    monkeypatch.setenv("TANUKURA_NO_SPLASH_SOUND", "1")
+    assert takeover._sound_enabled() is False
+    monkeypatch.delenv("TANUKURA_NO_SPLASH_SOUND")
+
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.1 12345 10.0.0.2 22")
+    assert takeover._sound_enabled() is False
+    monkeypatch.delenv("SSH_CONNECTION")
+
+    monkeypatch.setenv("TERM", "dumb")
+    assert takeover._sound_enabled() is False
+
+
+def test_synthesize_intro_wav_is_valid_16bit_chiptune() -> None:
+    import array
+    import io
+    import wave
+
+    wav_bytes = takeover.synthesize_intro_wav(duration_seconds=0.5)
+    assert wav_bytes[:4] == b"RIFF"
+    assert wav_bytes == takeover.synthesize_intro_wav(duration_seconds=0.5)
+
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        assert wf.getnchannels() == 1
+        assert wf.getsampwidth() == 2
+        sr = wf.getframerate()
+        assert sr == takeover.AUDIO_SAMPLE_RATE
+        raw = wf.readframes(wf.getnframes())
+
+    samples = array.array("h")
+    samples.frombytes(raw)
+    if sys.byteorder == "big":
+        samples.byteswap()
+    assert len(samples) == int(round(0.5 * sr))
+    peak = max(abs(s) for s in samples)
+    assert 1500 < peak <= int(0.45 * 32767)
+
+
+def test_windows_playback_interrupts_intro_when_finale_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+
+    def fake_start_winmm(data: bytes):
+        tag = "intro" if data == b"RIFFintro" else "finale"
+        events.append(f"start:{tag}")
+        return lambda: events.append(f"stop:{tag}")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(takeover, "_sound_enabled", lambda: True)
+    monkeypatch.setattr(takeover, "_start_winmm_pcm", fake_start_winmm)
+    monkeypatch.setattr(takeover, "_INTRO_WAV", b"RIFFintro")
+    monkeypatch.setattr(takeover, "_FINALE_WAV", b"RIFFfinale")
+    monkeypatch.setattr(takeover, "_ACTIVE_AUDIO_STOP", None)
+
+    assert takeover._play_intro_sound() is True
+    assert takeover._play_finale_sound() is True
+    takeover._stop_finale_sound()
+
+    assert events == ["start:intro", "stop:intro", "start:finale", "stop:finale"]
+
+
+def test_windows_fallback_uses_snd_memory_without_snd_async(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    done = threading.Event()
+    calls: list[tuple[bytes, int]] = []
+
+    def fake_play_sound(data: bytes, flags: int) -> None:
+        calls.append((data, flags))
+        done.set()
+
+    fake_winsound = types.SimpleNamespace(
+        SND_MEMORY=0x0004,
+        SND_ASYNC=0x0001,
+        PlaySound=fake_play_sound,
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "winsound", fake_winsound)
+    monkeypatch.setattr(takeover, "_sound_enabled", lambda: True)
+    monkeypatch.setattr(takeover, "_start_winmm_pcm", lambda data: None)
+    monkeypatch.setattr(takeover, "_FINALE_WAV", b"RIFFtest")
+    monkeypatch.setattr(takeover, "_ACTIVE_AUDIO_STOP", None)
+
+    assert takeover._play_finale_sound() is True
+    assert done.wait(timeout=2.0)
+    assert calls == [(b"RIFFtest", fake_winsound.SND_MEMORY)]
+    assert (calls[0][1] & fake_winsound.SND_ASYNC) == 0
+
+
+def test_intro_duration_covers_known_and_future_upstream_scenes() -> None:
+    def paw_trail(canvas, tick): ...
+    def kibble_rain(canvas, tick): ...
+    def sniff(canvas, tick): ...
+    def future_upstream_scene(canvas, tick): ...
+
+    for scene in (paw_trail, kibble_rain, sniff, future_upstream_scene):
+        ticks = takeover._intro_duration_ticks(scene, 80, 24)
+        assert takeover.MIN_INTRO_TICKS <= ticks <= takeover.MAX_INTRO_TICKS
+    assert takeover._intro_duration_ticks(future_upstream_scene, 80, 24) == takeover.INTRO_TICKS
+
+
+def test_full_intro_plays_before_glitch_and_glitches_over_live_scene(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_intro_ticks: list[int] = []
+    glitched_over_intro: list[bool] = []
+
+    def future_upstream_scene(canvas, tick):
+        seen_intro_ticks.append(tick)
+        canvas.put(0, 0, "P", takeover.BLUE)
+
+    class FakeThread:
+        def __init__(self, splash) -> None:
+            self._splash = splash
+
+        def is_alive(self) -> bool:
+            # Advance ticks while stop() waits so the full intro + finale play out.
+            self._splash._tanukura_tick += 10
+            return True
+
+    class FakeSplash:
+        def __init__(self, *, enabled: bool = True, scene=None) -> None:
+            self._scene = scene or future_upstream_scene
+            self._thread = FakeThread(self)
+            self.stopped = False
+
+        def frame(self, tick: int, columns: int, lines: int) -> str:
+            canvas = FakeCanvas(columns - 1, lines)
+            self._scene(canvas, tick)
+            if takeover._STATE["finale"] and takeover._STATE["finale_tick"] == 0:
+                # Opening glitch frame paints directly over Code Puppy's live scene.
+                glitched_over_intro.append(canvas.cells.get((0, 0)) == ("P", takeover.BLUE) or len(canvas.cells) > 1)
+            return ""
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    upstream_scenes = {"future": future_upstream_scene}
+    fake = types.ModuleType("code_puppy.splash")
+    fake.Splash = FakeSplash
+    fake.SCENES = upstream_scenes
+    fake.caption = lambda canvas, tick: None
+    package = types.ModuleType("code_puppy")
+    package.splash = fake
+    monkeypatch.setitem(sys.modules, "code_puppy", package)
+    monkeypatch.setitem(sys.modules, "code_puppy.splash", fake)
+    monkeypatch.setattr(takeover.time, "sleep", lambda _: None)
+
+    assert takeover.install_splash_takeover() is True
+    assert fake.SCENES is upstream_scenes  # never mutates upstream's random scene registry
+
+    splash = FakeSplash()
+    splash.frame(0, 80, 24)
+    expected_finale_at = splash._tanukura_finale_at
+    assert expected_finale_at == takeover.INTRO_TICKS
+
+    # Opening glitch frame overlays the live intro scene.
+    splash.frame(expected_finale_at, 80, 24)
+    assert expected_finale_at in seen_intro_ticks
+    assert glitched_over_intro == [True]
+
+    # stop() waits for the full intro + finale without truncating _tanukura_finale_at.
+    splash._tanukura_tick = 10
+    splash.stop()
+    assert splash._tanukura_finale_at == expected_finale_at
+    assert splash._tanukura_tick >= expected_finale_at + takeover.FINALE_TICKS
+    assert splash.stopped is True

@@ -1,14 +1,13 @@
-"""Tests for the Bento chat screen: header, drawer, spinner footer, GPU hooks."""
+"""Tests for the Bento chat screen: header, drawer, spinner footer, compute hooks."""
 
 from __future__ import annotations
 
 import re
 
 import pytest
+from tanukura_tui.compute import ComputeDevice, ComputePanel, ComputeSample
 from tanukura_tui.drawer import DRAWER_MAX_RATIO, DRAWER_MIN_RATIO, Drawer
-from tanukura_tui.gpu import GpuPanel, GpuSample
 from tanukura_tui.spinners import DEFAULT_SPINNER, SPINNER_FPS
-from tanukura_tui.tokens import TokenPanel, TokenSample
 from tanukura_tui.ui import visual_cell_width
 
 from tanukura_bento.code_puppy.chat_tui import MIN_SPLIT_COLUMNS, ChatFrame, DrawerPanel
@@ -24,9 +23,32 @@ def _strip_lines(lines: list[str]) -> list[str]:
     return [_strip(line) for line in lines]
 
 
+def _device(
+    name: str,
+    *,
+    utilisation: float = 0.0,
+    memory: float = 0.0,
+    temperature: float | None = None,
+    remote: bool = False,
+) -> ComputeDevice:
+    """A device reading in the test's own words: utilisation in %, memory in GiB of 100."""
+    return ComputeDevice(
+        name,
+        sm_pct=utilisation,
+        vram_used_gb=memory,
+        vram_total_gb=100.0 if memory else 0.0,
+        temp_c=temperature,
+        remote=remote,
+    )
+
+
+def _sample(*devices: ComputeDevice, **fields) -> ComputeSample:
+    """One reading of the box; the fields are whatever the test is graphing."""
+    return ComputeSample(devices=devices, **fields)
+
+
 def _frame(**kwargs) -> ChatFrame:
-    kwargs.setdefault("gpu", GpuPanel())
-    kwargs.setdefault("tokens", TokenPanel())
+    kwargs.setdefault("compute", ComputePanel())
     frame = ChatFrame(**kwargs)
     frame.append("hello there", role="user")
     frame.append("hi! 狸 here.", role="assistant")
@@ -58,34 +80,45 @@ def test_the_conversation_stops_on_the_spinner_line() -> None:
 
 def test_the_drawer_takes_a_third_by_default() -> None:
     frame = _frame()
-    frame.push_gpu(GpuSample("gpu0", utilisation=42))
+    frame.push_compute(_sample(_device("gpu0", utilisation=42)))
     assert frame.drawer.columns(120) == 40
     lines = frame.render(120, 40)
-    assert any("GPU · sparks" in line for line in lines)
+    assert any("[TENSOR]" in line for line in lines)
 
 
-def test_an_idle_drawer_still_takes_its_columns_and_shows_the_canvas() -> None:
-    """Nothing to graph yet is no reason to hide the drawer: its spare rows are the Wagara canvas."""
+def test_an_idle_drawer_shows_its_tabs_and_their_empty_states() -> None:
+    """Nothing to graph yet is no reason to hide the drawer, its tabs, or the canvas.
+
+    A tab used to appear only once its panel had a sample. On login the remembered tab was
+    therefore missing, the fallback landed on whichever panel registered first, and the main
+    screen looked deleted with no chord able to bring it back.
+    """
     frame = _frame()
-    assert frame.panels == []
+    assert frame.available_panels() == ("tensor",)
     assert frame.drawer_columns(120) == 40
     assert len(frame.panel_rows(120)) == 5  # title bar, status row, spare rows, then the chord row
 
-    lines = frame.render(120, 40)
-    assert not any("GPU · sparks" in line for line in lines)
-    assert not any("no GPU samples yet" in line for line in lines)
-    assert "ctrl+d drawer 33%" in _strip(lines[-2])
+    lines = _strip_lines(frame.render(120, 40))
+    assert any("[TENSOR]" in line for line in lines)
+    assert any("no compute reading yet" in line for line in lines)  # a placeholder, not a blank
+    assert "ctrl+d drawer 33%" in lines[-2]
 
 
 def test_ctrl_d_collapses_the_drawer_and_leaves_a_tab() -> None:
+    from tanukura_tui.ui import fg_hex, get_active_theme
+
     frame = _frame()
-    frame.push_gpu(GpuSample("gpu0", utilisation=42))
+    frame.push_compute(_sample(_device("gpu0", utilisation=42)))
     assert frame.handle_key("ctrl-d") == "drawer"
     assert frame.drawer.visible is False
     lines = frame.render(120, 40)
-    assert not any("GPU · sparks" in line for line in lines)
+    assert not any("compute · devices" in line for line in lines)
     assert any("◧" in line for line in lines)
-    assert "closed" in lines[-2]
+    footer = lines[-2]
+    assert "ctrl+d Open Drawer" in _strip(footer)
+    theme = get_active_theme()
+    assert f"{fg_hex(theme.cream)}ctrl+d" in footer
+    assert f"{fg_hex(theme.primary)}Open Drawer" in footer
 
 
 def test_the_width_chords_resize_within_the_band() -> None:
@@ -113,10 +146,14 @@ def test_plain_plus_and_minus_do_not_resize_the_drawer() -> None:
     assert frame.drawer.ratio == 0.33
 
 
-def test_the_gpu_hook_paints_the_drawer() -> None:
+def test_the_compute_hook_paints_the_drawer() -> None:
     frame = _frame()
-    frame.push_gpu(GpuSample("gpu0", utilisation=42, memory=61, temperature=64))
-    frame.push_gpu(GpuSample("spark-1", utilisation=88, memory=12, remote=True))
+    frame.push_compute(
+        _sample(
+            _device("gpu0", utilisation=42, memory=61, temperature=64),
+            _device("spark-1", utilisation=88, memory=12, remote=True),
+        )
+    )
     lines = frame.render(120, 40)
     assert any("gpu0" in line for line in lines)
     assert any("spark-1" in line for line in lines)
@@ -124,68 +161,138 @@ def test_the_gpu_hook_paints_the_drawer() -> None:
 
 def test_a_polled_source_feeds_the_drawer_each_frame() -> None:
     frame = _frame()
-    frame.gpu_source = lambda: [GpuSample("gpu0", utilisation=11, memory=22)]
+    frame.compute_source = lambda: _sample(_device("gpu0", utilisation=11, memory=22))
     frame.render(120, 40)
-    assert frame.gpu.devices() == ("gpu0",)
+    assert [device.name for device in frame.compute.devices()] == ["gpu0"]
     assert any("gpu0" in line for line in frame.render(120, 40))
 
 
-def test_a_polled_token_source_feeds_the_drawer_each_frame() -> None:
-    frame = _frame(tokens=TokenPanel(), token_source=lambda: TokenSample(context_tokens=1500, context_window=200_000))
-    lines = _strip_lines(frame.render(120, 40))
-    assert any("tokens · context" in line for line in lines)
-    assert any("1.5k/200k" in line for line in lines)
-
-
-def test_a_section_chord_hides_and_shows_only_that_section() -> None:
+def test_a_panel_chord_selects_that_tab() -> None:
+    """`alt+y` switches the drawer without stacking; `ctrl-f`/`ctrl-t` are removed."""
     frame = _frame()
-    frame.push_gpu(GpuSample("gpu0", utilisation=42))
-    frame.push_tokens(TokenSample(context_tokens=10, context_window=100))
-    assert frame.handle_key("ctrl-f") == "panel"
-    assert frame.hidden == {"gpu"}
+    frame.add_panel(DrawerPanel("emulator", "EMULATOR", lambda width, height: ["  blaster"]))
+    frame.push_compute(_sample(_device("gpu0", utilisation=42)))
+    frame.select_panel("tensor")
+    assert frame.handle_key("alt-y") == "panel"
+    assert frame.active_panel == "emulator"
     lines = _strip_lines(frame.render(120, 40))
-    assert not any("GPU · sparks" in line for line in lines)
-    assert any("tokens · context" in line for line in lines)
-    assert frame.handle_key("ctrl-f") == "panel"
-    assert frame.hidden == set()
-    assert any("GPU · sparks" in line for line in _strip_lines(frame.render(120, 40)))
+    assert any("[EMULATOR]" in line for line in lines)
+    assert any("blaster" in line for line in lines)
+    assert frame.handle_key("alt-y") == "panel"
+    assert frame.active_panel == "tensor"
+    assert not any("blaster" in line for line in _strip_lines(frame.render(120, 40)))
+    assert frame.handle_key("ctrl-f") is None
+    assert frame.handle_key("ctrl-t") is None
 
 
-def test_a_section_covers_the_background_instead_of_resizing_it() -> None:
-    """The Wagara canvas keeps its place: a section paints over rows, it never reflows them."""
+def test_the_tab_strip_names_the_active_panel() -> None:
+    frame = _frame()
+    frame.add_panel(DrawerPanel("emulator", "EMULATOR", lambda width, height: ["  blaster"]))
+    frame.push_compute(_sample(_device("gpu0", utilisation=42)))
+    assert any("[TENSOR] | EMULATOR" in line for line in _strip_lines(frame.render(120, 40)))
+    frame.handle_key("alt-y")
+    assert any("TENSOR | [EMULATOR]" in line for line in _strip_lines(frame.render(120, 40)))
+
+
+@pytest.mark.parametrize("width", [66, 100])
+def test_every_tab_stays_readable_and_the_screen_fits(width: int) -> None:
+    """66 columns is the narrow split; the drawer there is 22 cells and still names every tab."""
+    frame = _frame()
+    frame.add_panel(DrawerPanel("emulator", "EMULATOR", lambda width, height: ["  blaster"]))
+    frame.push_compute(_sample(_device("gpu0", utilisation=42)))
+    for tab in ("tensor", "emulator"):
+        frame.select_panel(tab)
+        lines = frame.render(width, 24)
+        assert len(lines) == 24
+        assert all(visual_cell_width(line) <= width for line in lines)
+        assert any(f"[{tab.upper()}]" in line for line in _strip_lines(lines))
+
+
+def test_a_panel_covers_the_background_instead_of_resizing_it() -> None:
+    """The Wagara canvas keeps its place: a panel paints over rows, it never reflows them."""
     frame = _frame(clock=lambda: 42.0)
     canvas_only = frame.drawer_rows(40, 12)
-    frame.push_gpu(GpuSample("gpu0", utilisation=42))
-    with_gpu = frame.drawer_rows(40, 12)
-    frame.push_tokens(TokenSample(context_tokens=1000, context_window=200_000))
-    with_both = frame.drawer_rows(40, 12)
-    assert len(canvas_only) == len(with_gpu) == len(with_both) == 12
-    assert "GPU · sparks" in _strip(with_gpu[0])
-    assert "GPU · sparks" not in _strip(canvas_only[0])
-    assert canvas_only[-1] == with_gpu[-1] == with_both[-1]  # the chord row is pinned either way
-    assert canvas_only[-3:] == with_gpu[-3:] == with_both[-3:]  # the background never moves
-    frame.toggle_panel("gpu")
-    frame.toggle_panel("tokens")
-    assert frame.drawer_rows(40, 12) == canvas_only  # and comes back exactly as it was
+    frame.push_compute(_sample(_device("gpu0", utilisation=42)))
+    with_compute = frame.drawer_rows(40, 12)
+    assert len(canvas_only) == len(with_compute) == 12
+    assert "[TENSOR]" in _strip(with_compute[0])
+    assert any("no compute reading yet" in _strip(row) for row in canvas_only)
+    assert canvas_only[-1] == with_compute[-1]
 
 
-def test_a_hidden_section_is_remembered_by_the_frame() -> None:
-    frame = _frame(hidden={"tokens"})
-    frame.push_tokens(TokenSample(context_tokens=10, context_window=100))
-    frame.push_gpu(GpuSample("gpu0", utilisation=42))
+def test_the_cycle_chords_wrap_and_have_aliases() -> None:
+    frame = _frame()
+    frame.add_panel(DrawerPanel("emulator", "EMULATOR", lambda width, height: ["  blaster"]))
+    frame.push_compute(_sample(_device("gpu0", utilisation=42)))
+    assert frame.handle_key("alt-y") == "panel"
+    assert frame.active_panel == "emulator"
+    assert frame.handle_key("alt-y") == "panel"
+    assert frame.active_panel == "tensor"  # wraps past the last tab
+
+
+def test_the_number_chords_jump_to_a_tab_and_ignore_the_ones_past_the_end() -> None:
+    frame = _frame()
+    frame.add_panel(DrawerPanel("emulator", "EMULATOR", lambda width, height: ["  blaster"]))
+    frame.push_compute(_sample(_device("gpu0", utilisation=42)))
+    assert frame.jump_panel(1) == "emulator"
+    assert frame.active_panel == "emulator"
+    assert frame.jump_panel(0) == "tensor"
+    assert frame.active_panel == "tensor"
+    assert frame.jump_panel(8) is None
+    assert frame.active_panel == "tensor"
+
+
+def test_a_tab_chord_never_reaches_the_prompt() -> None:
+    """Active drawer tab hotkey (`alt+y`) is consumed, never typed into the prompt."""
+    frame = ChatFrame()
+    assert frame.handle_key("alt-y") == "panel"
+    assert frame.prompt == ""
+
+
+def test_a_remembered_tab_that_is_gone_falls_back_to_the_first() -> None:
+    frame = _frame(active_panel="emulator")  # the host never installed an emulator panel
+    frame.push_compute(_sample(_device("gpu0", utilisation=42)))
     lines = _strip_lines(frame.render(120, 40))
-    assert any("GPU · sparks" in line for line in lines)
-    assert not any("tokens · context" in line for line in lines)
+    assert any("[TENSOR]" in line for line in lines)
+    assert frame.active_panel == "tensor"
 
 
-def test_any_section_can_be_toggled_by_name() -> None:
-    """A host that adds its own section gets the same toggle, without a code change here."""
+def test_every_tab_exists_before_any_panel_has_a_sample() -> None:
+    frame = ChatFrame(compute=ComputePanel(), active_panel="tensor")
+    assert frame.available_panels() == ("tensor",)
+    frame.add_panel(DrawerPanel("emulator", "EMULATOR", lambda width, height: ["  blaster"]))
+    assert frame.available_panels() == ("tensor", "emulator")
+    lines = _strip_lines(frame.render(120, 40))
+    assert any("[TENSOR]" in line for line in lines)
+    assert any("no compute reading yet" in line for line in lines)
+
+
+def test_alt_y_walks_every_dashboard_and_comes_back_to_the_main_one() -> None:
+    frame = _frame()
+    frame.add_panel(DrawerPanel("emulator", "EMULATOR", lambda width, height: ["  blaster"]))
+    frame.select_panel("tensor")
+    seen = []
+    for _ in range(2):
+        assert frame.handle_key("alt-y") == "panel"
+        seen.append(frame.active_panel)
+    assert seen == ["emulator", "tensor"]
+
+
+def test_a_tab_chord_opens_a_closed_drawer() -> None:
+    frame = _frame()
+    frame.drawer.visible = False
+    assert frame.handle_key("alt-y") == "panel"
+    assert frame.drawer.visible is True
+    assert frame.active_panel == "tensor"
+
+
+def test_a_panel_the_table_does_not_know_still_gets_a_tab() -> None:
+    """A host that adds its own panel gets the same tab, without a code change here."""
     frame = _frame()
     frame.set_panels(DrawerPanel("tasks", "TASKS", lambda width, height: ["  running 1"]))
-    assert frame.toggle_panel("tasks") is False
-    assert not any("TASKS" in line for line in _strip_lines(frame.render(120, 40)))
-    assert frame.toggle_panel("tasks") is True
-    assert any("TASKS" in line for line in _strip_lines(frame.render(120, 40)))
+    lines = _strip_lines(frame.render(120, 40))
+    assert any("[TASKS]" in line for line in lines)
+    assert any("running 1" in line for line in lines)
 
 
 def test_the_panel_opens_with_the_title_bar_and_tanukuras_own_motif() -> None:
@@ -198,17 +305,17 @@ def test_the_panel_opens_with_the_title_bar_and_tanukuras_own_motif() -> None:
 
 def test_the_panel_keeps_the_drawer_under_the_status_row() -> None:
     frame = _frame()
-    frame.push_gpu(GpuSample("gpu0", utilisation=42, memory=61, temperature=64))
+    frame.push_compute(_sample(_device("gpu0", utilisation=42, memory=61, temperature=64)))
     rows = frame.panel_rows(120)
-    assert len(rows) == 5  # title bar, status row, drawer heading, device row, chord row
-    assert any("GPU · sparks" in _strip(line) for line in rows[2:])
+    assert len(rows) == 5
+    assert any("[TENSOR]" in _strip(line) for line in rows[2:])
     assert any("gpu0" in _strip(line) for line in rows[2:])
 
 
 def test_the_panel_can_hand_the_title_to_the_top_row() -> None:
     """The takeover pins the wordmark on row 1, so the panel must not draw it twice."""
     frame = _frame(subtitle="qwen3-coder")
-    frame.push_gpu(GpuSample("gpu0", utilisation=42))
+    frame.push_compute(_sample(_device("gpu0", utilisation=42)))
     rows = frame.panel_rows(120, title=False)
     assert not any("狸 TANUKURA" in _strip(line) for line in rows)
     assert "手裏剣" in _strip(rows[0])
@@ -216,14 +323,19 @@ def test_the_panel_can_hand_the_title_to_the_top_row() -> None:
 
 
 def test_the_drawer_names_its_chords_on_its_own_bottom_row() -> None:
-    """The footer keeps the toggle; the drawer itself lists what it listens for."""
+    """The footer keeps the toggle; the drawer lists active live chords in cream/red."""
     rows = _frame().panel_rows(120)
     assert "ctrl+d drawer" in _strip(rows[1])
     assert "alt←/→" not in _strip(rows[1])
-    assert "ctrl+d drawer" in _strip(rows[-1])
-    assert "alt←/→ width" in _strip(rows[-1])
-    assert "ctrl+f gpu" in _strip(rows[-1])
-    assert "ctrl+t tokens" in _strip(rows[-1])
+    bottom = _strip(rows[-1])
+    assert "ctrl+d drawer" in bottom
+    assert "alt←/→ width" in bottom
+    assert "alt+y tab" in bottom
+    assert "alt+s" not in bottom
+    assert "alt+/-" not in bottom
+    assert "alt+p" not in bottom
+    assert "ctrl+f" not in bottom
+    assert "ctrl+t" not in bottom
 
 
 @pytest.mark.parametrize(
@@ -232,7 +344,8 @@ def test_the_drawer_names_its_chords_on_its_own_bottom_row() -> None:
         (14, "ctrl+d drawer"),
         (24, "ctrl+d drawer"),
         (30, "ctrl+d drawer · alt←/→ width"),
-        (60, "ctrl+d drawer · alt←/→ width · ctrl+f gpu · ctrl+t tokens"),
+        (45, "ctrl+d drawer · alt←/→ width · alt+y tab"),
+        (60, "ctrl+d drawer · alt←/→ width · alt+y tab · alt+m menu"),
     ],
 )
 def test_the_chord_row_sheds_items_before_it_overflows(width: int, expected: str) -> None:
@@ -259,7 +372,7 @@ def test_a_closed_drawer_leaves_just_the_status_row_without_the_title() -> None:
 @pytest.mark.parametrize("width", [24, 46, 79, 120, 200])
 def test_the_panel_never_overflows_the_width(width: int) -> None:
     frame = _frame()
-    frame.push_gpu(GpuSample("gpu0", utilisation=42, memory=61, temperature=64))
+    frame.push_compute(_sample(_device("gpu0", utilisation=42, memory=61, temperature=64)))
     for line in frame.panel_rows(width):
         assert visual_cell_width(line) <= max(24, width)
 
@@ -270,7 +383,7 @@ def test_a_panel_can_be_swapped_for_another() -> None:
     lines = frame.render(120, 40)
     assert any("TASKS" in line for line in lines)
     assert any("running 1" in line for line in lines)
-    assert not any("GPU · sparks" in line for line in lines)
+    assert not any("compute · devices" in line for line in lines)
 
 
 def test_typing_then_submitting_hands_the_text_over() -> None:
@@ -373,7 +486,7 @@ def test_new_output_pulls_the_view_back_to_the_bottom() -> None:
 
 
 def test_page_keys_page_the_drawer() -> None:
-    frame = ChatFrame(gpu=GpuPanel())
+    frame = ChatFrame(compute=ComputePanel())
     frame.set_panels(DrawerPanel("log", "LOG", lambda width, height: [f"row {index}" for index in range(80)]))
     frame.render(120, 40)
 
@@ -410,7 +523,7 @@ def test_a_narrow_terminal_does_not_split() -> None:
 def test_the_split_column_is_exactly_the_right_hand_side() -> None:
     """The takeover writes it at `left_width + 1`, so it must fill the rest of the row."""
     frame = _frame()
-    frame.push_gpu(GpuSample("gpu0", utilisation=42))
+    frame.push_compute(_sample(_device("gpu0", utilisation=42)))
     split = frame.split_column(120, 20)
     assert split is not None
     left_width, rows = split
@@ -436,7 +549,7 @@ def test_the_status_row_advances_the_animation_once() -> None:
 
 
 def test_the_chat_pane_is_calm_and_the_drawer_keeps_the_wagara() -> None:
-    frame = ChatFrame(gpu=GpuPanel())
+    frame = ChatFrame(compute=ComputePanel())
     frame.append("a clean conversation row", role="user")
     lines = frame.render(120, 40)
     left_width, _ = frame.pane_geometry(120, 40)

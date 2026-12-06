@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 import pytest
 
@@ -167,10 +168,21 @@ def test_the_command_center_gets_live_rows_in_its_own_shape() -> None:
 
 # --- panel -----------------------------------------------------------------------------
 
+def _live(snap: dict | None = SNAP, *, unit: str = "C", save_unit=None) -> TensorPanel:
+    """A panel whose feed already holds `snap`, the way the background worker leaves it.
+
+    A draw call must not fetch — that is what stalled the animations — so every test that
+    expects tiles has to seed the snapshot explicitly first.
+    """
+    panel = TensorPanel(TensorFeed("http://x/status", fetch=lambda u, t: snap), unit=unit,
+                        clock=lambda: 0.0, save_unit=save_unit or (lambda u: None))
+    panel.feed.poll()
+    return panel
+
+
 def _panel(snap: dict | None = SNAP) -> TensorPanel:
     saved: list[str] = []
-    panel = TensorPanel(TensorFeed("http://x/status", fetch=lambda u, t: snap), unit="C",
-                        clock=lambda: 0.0, save_unit=saved.append)
+    panel = _live(snap, save_unit=saved.append)
     panel.saved = saved  # type: ignore[attr-defined]
     return panel
 
@@ -207,10 +219,51 @@ def test_the_wave_shows_in_the_side_channels() -> None:
 
 # --- chords ------------------------------------------------------------------------------
 
-def test_alt_y_toggles_the_tensor_section_and_ctrl_y_stays_with_pax() -> None:
-    assert ("alt-y", "tensor") in drawer_panels.PANEL_CHORDS
+def test_alt_y_cycles_the_drawer_and_ctrl_y_stays_with_pax() -> None:
+    """`alt-y`, not `ctrl-y`: pax owns ctrl-y as redo, so it must stay a text chord."""
+    assert "alt-y" in drawer_panels.PANEL_CYCLE_KEYS
+    assert "alt-y" not in {c for c, _ in drawer_panels.PANEL_CHORDS}
     assert "ctrl-y" not in {c for c, _ in drawer_panels.PANEL_CHORDS}
-    assert drawer_panels.DRAWER_PANELS[-1] == "tensor"
+    assert "ctrl-y" not in drawer_panels.PANEL_CYCLE_KEYS
+    assert drawer_panels.DRAWER_PANELS[0] == "tensor"  # the drawer opens on the cluster
+
+
+def test_the_draw_call_never_touches_the_network() -> None:
+    """`render` runs on the UI thread, so a GET there is a freeze felt as a stutter.
+
+    This is what made the animations stop and start: the tensor tab drew a full-height
+    panel, `render` polled inline, and every 2 s the whole screen waited on the GET.
+    """
+    fetched: list[str] = []
+    feed = TensorFeed("http://x/status", fetch=lambda u, t: (fetched.append(u), SNAP)[1])
+    panel = TensorPanel(feed=feed, unit="C", clock=lambda: 0.0)
+
+    assert panel.render(66, 40)  # drew from the empty state
+    assert fetched == []  # and fetched nothing
+
+    feed.poll()  # an explicit poll is what fetches
+    assert fetched == ["http://x/status"]
+    assert panel.feed.latest() is feed.snapshot
+    assert panel.render(66, 40)  # the draw call sees the snapshot without another GET
+    assert fetched == ["http://x/status"]
+
+
+def test_the_feed_refreshes_off_the_draw_thread_and_start_is_idempotent() -> None:
+    calls: list[str] = []
+    feed = TensorFeed("http://x/status", fetch=lambda u, t: (calls.append(u), SNAP)[1],
+                      min_interval_s=0.01)
+    assert feed.start() is True
+    assert feed.start() is False  # the drawer asks on every paint; a second thread would stutter
+    deadline = time.monotonic() + 2.0
+    while not calls and time.monotonic() < deadline:
+        time.sleep(0.005)
+    feed.stop()
+    assert calls, "the worker must refresh without the draw call asking it to"
+    assert feed.latest() is not None
+
+
+def test_a_disabled_feed_gets_no_worker() -> None:
+    assert TensorFeed("off").start() is False
 
 
 # --- /t tensor -----------------------------------------------------------------------------
@@ -280,24 +333,38 @@ def test_the_wave_runs_on_the_same_clock_as_the_rest_of_the_frame() -> None:
     import time
 
     from tanukura_tui import render_wagara_canvas
-    from tanukura_tui.ui import get_wave_animator
+    from tanukura_tui.ui import (
+        get_active_background_id,
+        get_wave_animator,
+        is_wave_animation_enabled,
+        set_active_appearance,
+        set_wave_animation_enabled,
+    )
 
-    anim = get_wave_animator()
-    anim.reset(seed=7)
-    panel = TensorPanel(TensorFeed("http://x/status", fetch=lambda u, t: SNAP), unit="C", save_unit=lambda u: None)
-    start = time.monotonic()
-    render_wagara_canvas(80, 30, now_ts=start)
-    panel.render(80, 30)
-    assert abs(anim._last_ts - start) < 5  # same clock family: no jump to the epoch
-    ts = [start + 0.05 * i for i in range(1, 201)]  # 10 s: long enough for a wave to launch
-    fronts = []
-    for t in ts:
-        render_wagara_canvas(80, 30, now_ts=t)
-        panel.clock = lambda t=t: t  # the panel paints in the same instant
+    prev_bg = get_active_background_id()
+    prev_anim = is_wave_animation_enabled()
+    set_active_appearance(background_id="seigaiha")
+    set_wave_animation_enabled(True)
+    try:
+        anim = get_wave_animator()
+        anim.reset(seed=7)
+        panel = TensorPanel(TensorFeed("http://x/status", fetch=lambda u, t: SNAP), unit="C", save_unit=lambda u: None)
+        start = time.monotonic()
+        render_wagara_canvas(80, 30, now_ts=start)
         panel.render(80, 30)
-        fronts.append([s["front_x"] for s in anim._seigaiha_slots if s["horizon"] is not None])
-    moved = [b[0] - a[0] for a, b in zip(fronts, fronts[1:]) if a and b and len(a) == len(b) and b[0] >= a[0]]
-    assert moved and max(moved) <= anim.SPEED_COLS_PER_SEC * 0.05 + 1e-6  # one 50 ms step per frame, not 0.5 s
+        assert abs(anim._last_ts - start) < 5  # same clock family: no jump to the epoch
+        ts = [start + 0.05 * i for i in range(1, 201)]  # 10 s: long enough for a wave to launch
+        fronts = []
+        for t in ts:
+            render_wagara_canvas(80, 30, now_ts=t)
+            panel.clock = lambda t=t: t  # the panel paints in the same instant
+            panel.render(80, 30)
+            fronts.append([s["front_x"] for s in anim._seigaiha_slots if s["horizon"] is not None])
+        moved = [b[0] - a[0] for a, b in zip(fronts, fronts[1:], strict=False) if a and b and len(a) == len(b) and b[0] >= a[0]]
+        assert moved and max(moved) <= anim.SPEED_COLS_PER_SEC * 0.05 + 1e-6  # one 50 ms step per frame, not 0.5 s
+    finally:
+        set_active_appearance(background_id=prev_bg)
+        set_wave_animation_enabled(prev_anim)
 
 
 # --- wave anchored to the terminal's top-right corner ------------------------------------
@@ -333,7 +400,7 @@ def test_a_target_that_stopped_serving_gets_no_chart() -> None:
 
 
 def test_a_short_drawer_packs_the_meters_instead_of_dropping_a_tile() -> None:
-    panel = TensorPanel(TensorFeed("http://x/status", fetch=lambda u, t: SNAP), unit="C", save_unit=lambda u: None, clock=lambda: 0.0)
+    panel = _live()
     tall, short = _plain(panel.render(66, 64)), _plain(panel.render(66, 44))
     assert "Temps" in tall and "VRAM" in tall.split("Temps", 1)[1]
     assert "Temps" not in short and "2.5/16 GB" in short and "workstation" in short and "ROUTE" in short
@@ -354,7 +421,7 @@ def test_a_snapshot_from_an_older_monitor_reads_the_same() -> None:
 
 
 def test_a_66_column_drawer_keeps_the_temp_column_whole() -> None:
-    panel = TensorPanel(TensorFeed("http://x/status", fetch=lambda u, t: SNAP), unit="F", save_unit=lambda u: None, clock=lambda: 0.0)
+    panel = _live(unit="F")
     text = _plain(panel.render(66, 64))
     for want in ("TEMP", "142°F", "136°F", "104°F", "gb10-alpha", "workstation", "↳ r0"):
         assert want in text, want
@@ -362,8 +429,7 @@ def test_a_66_column_drawer_keeps_the_temp_column_whole() -> None:
 
 def test_a_long_hostname_is_shown_whole_at_66_columns() -> None:
     long = {**SNAP, "targets": {**SNAP["targets"], "node-a": {**SNAP["targets"]["node-a"], "label": "gb10-rack2-node7"}}}
-    panel = TensorPanel(TensorFeed("http://x/status", fetch=lambda u, t: long), unit="C", save_unit=lambda u: None, clock=lambda: 0.0)
-    text = _plain(panel.render(66, 64))
+    text = _plain(_live(long).render(66, 64))
     assert "gb10-rack2-node7" in text and "61°C" in text
 
 
