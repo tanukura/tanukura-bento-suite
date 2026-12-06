@@ -19,6 +19,7 @@ import base64
 import contextlib
 import json
 import os
+import secrets
 import sys
 import threading
 from pathlib import Path
@@ -26,7 +27,7 @@ from typing import IO, Any
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from tanukura_bento.auth import require_bento_token
 from tanukura_bento.code_puppy.catalog import (
@@ -57,12 +58,67 @@ from tanukura_bento.runtime import (
     invoke_tool_via_isolated_worker,
 )
 
-SUPPORTED_MCP_VERSIONS: tuple[str, ...] = ("2025-03-26", "2024-11-05", "2025-06-18")
-DEFAULT_MCP_VERSION = "2024-11-05"
+SUPPORTED_MCP_VERSIONS: tuple[str, ...] = ("2025-06-18", "2025-03-26", "2024-11-05")
+DEFAULT_MCP_VERSION = "2025-03-26"
 MAX_FRAME_BYTES = 16 * 1024 * 1024
 BENTO_ERR_PROTOCOL_CORRUPTION = -32090
 
 LOADOUT_META_TOOL_NAME = "tanukura_bento_loadout"
+MCP_LOG_LEVELS: tuple[str, ...] = (
+    "debug",
+    "info",
+    "notice",
+    "warning",
+    "error",
+    "critical",
+    "alert",
+    "emergency",
+)
+_READ_ONLY_TOOL_TOKENS: tuple[str, ...] = (
+    "inspect",
+    "audit",
+    "validate",
+    "standards",
+    "info",
+    "list",
+    "status",
+    "diff",
+    "contrast",
+    "feedback",
+    "heatmap",
+    "verify",
+    "digest",
+    "ontology",
+    "doctor",
+    "query",
+    "preview",
+)
+_DESTRUCTIVE_TOOL_TOKENS: tuple[str, ...] = (
+    "delete",
+    "destroy",
+    "remove",
+    "kill",
+    "stop",
+    "exec",
+    "run",
+    "reset",
+    "wipe",
+)
+
+
+def _infer_tool_annotations(tool_name: str, cartridge_id: str) -> dict[str, Any]:
+    """Derive MCP 2025-03-26+ `ToolAnnotations` conservatively from tool name & domain."""
+    low = tool_name.lower()
+    is_destructive = any(tok in low for tok in _DESTRUCTIVE_TOOL_TOKENS)
+    is_read_only = (not is_destructive) and any(tok in low for tok in _READ_ONLY_TOOL_TOKENS)
+    title = tool_name.replace("_", " ").title()
+    return {
+        "title": title,
+        "readOnlyHint": is_read_only,
+        "destructiveHint": is_destructive,
+        "idempotentHint": is_read_only,
+        "openWorldHint": cartridge_id == "vm-vanguard" and not is_read_only,
+    }
 
 
 def _protocol_error_obj(message: str, req_id: Any = None) -> dict[str, Any]:
@@ -81,10 +137,20 @@ def _protocol_error_obj(message: str, req_id: Any = None) -> dict[str, Any]:
 
 _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
     "name": LOADOUT_META_TOOL_NAME,
+    "title": "Tanukura · Bento Control Plane",
     "description": (
-        "[Tanukura · Bento Control Plane] Inspect active Bento cartridges & LLM token budget, "
-        "list built-in/custom presets, or dynamically enable/disable cartridges and apply presets."
+        "[Tanukura · Bento Control Plane] Inspect/switch active Bento cartridges & presets, "
+        "route canonical tool-chaining workflows (`workflows`, `workflow_next`), query the native Rust "
+        "Python repo-map (`repo_map`), inspect redacted `key-keep` OAuth 2.0 connections "
+        "(`oauth_providers`, `oauth_status`), and check `/sandbox` readiness (`sandbox_doctor`)."
     ),
+    "annotations": {
+        "title": "Tanukura · Bento Control Plane",
+        "readOnlyHint": False,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": False,
+    },
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -102,10 +168,11 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                     "repo_map",
                     "oauth_providers",
                     "oauth_status",
+                    "sandbox_doctor",
                 ],
                 "description": (
                     "Operation to perform on the shared Tanukura Bento loadout, workflow registry, "
-                    "Rust repo map, or redacted key-keep OAuth connection status."
+                    "Rust repo map, redacted key-keep OAuth status, or standalone Podman /sandbox."
                 ),
                 "default": "status",
             },
@@ -115,7 +182,8 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                     "Preset ID/name for `apply_preset` (e.g. `visual`, `minimal`, `full`, or custom preset), "
                     "cartridge ID/alias for `enable`/`disable` (e.g. `chroma-canon`, `layout-lens`, `audio`, `folio`, `mesh`, `cipher`, `vm`), "
                     "optional workflow ID for `workflows`, intent / `workflow:step:outcome` query for `workflow_next`, "
-                    "`<repo>` / `<repo>:<query>` for `repo_map`, or optional provider ID for `oauth_status`."
+                    "`<repo>` / `<repo>:<query>` / `<repo>:callers:<sym>` / `<repo>:audit` for `repo_map`, "
+                    "or optional provider ID for `oauth_status`."
                 ),
             },
         },
@@ -130,6 +198,8 @@ class BentoMCPDispatcher:
         self._puppy_home = puppy_home
         self._all_tools_cache: dict[str, RegisteredCartridgeTool] | None = None
         self._lock = threading.Lock()
+        self._log_level = "info"
+        self._protocol_version = DEFAULT_MCP_VERSION
 
     def _all_tools(self) -> dict[str, RegisteredCartridgeTool]:
         with self._lock:
@@ -155,11 +225,14 @@ class BentoMCPDispatcher:
         """Build the MCP `tools/list` array (always-on control tool + enabled cartridges' tools)."""
         tools_list: list[dict[str, Any]] = [_LOADOUT_META_TOOL_SCHEMA]
         for reg in self.active_tools_map().values():
+            annotations = _infer_tool_annotations(reg.name, reg.cartridge_id)
             tools_list.append(
                 {
                     "name": reg.name,
+                    "title": annotations["title"],
                     "description": reg.description,
                     "inputSchema": reg.input_schema,
+                    "annotations": annotations,
                 }
             )
         return tools_list
@@ -254,6 +327,26 @@ class BentoMCPDispatcher:
 
             return get_oauth_status(target)
 
+        if action == "sandbox_doctor":
+            import io
+
+            sbx_src = Path(__file__).resolve().parents[3] / "tanukura-tools" / "tanukura-sandbox" / "src"
+            if sbx_src.is_dir() and str(sbx_src) not in sys.path:
+                sys.path.insert(0, str(sbx_src))
+            try:
+                from tanukura_sandbox.cli import main as sandbox_main
+            except ImportError as exc:
+                return {"ok": False, "error": f"tanukura-sandbox unavailable: {exc}"}
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                sandbox_main(["doctor", "--json"])
+            raw = buf.getvalue().strip()
+            try:
+                parsed = json.loads(raw) if raw else {}
+            except ValueError:
+                parsed = {"output": raw}
+            return {"ok": True, "sandbox": parsed}
+
         # Default: `status`
         cfg = load_config(self._puppy_home)
         summary = get_suite_token_summary(cfg, self._puppy_home)
@@ -279,6 +372,7 @@ class BentoMCPDispatcher:
             return (
                 {
                     "content": [{"type": "text", "text": json.dumps(meta_out, indent=2, ensure_ascii=False)}],
+                    "structuredContent": meta_out,
                     "isError": not bool(meta_out.get("ok", True)),
                 },
                 mutated,
@@ -357,7 +451,10 @@ class BentoMCPDispatcher:
                     }
                 )
             is_err = isinstance(json_val, dict) and json_val.get("ok") is False and "error" in json_val
-            return {"content": content_blocks, "isError": is_err}, False
+            payload: dict[str, Any] = {"content": content_blocks, "isError": is_err}
+            if isinstance(json_val, dict):
+                payload["structuredContent"] = json_val
+            return payload, False
         except Exception as exc:
             err_payload = {
                 "ok": False,
@@ -467,6 +564,84 @@ class BentoMCPDispatcher:
             )
         return resources
 
+    def list_mcp_resource_templates(self) -> list[dict[str, Any]]:
+        """Advertise RFC 6570 URI templates (`resources/templates/list` — MCP 2024-11-05+)."""
+        return [
+            {
+                "uriTemplate": "bento://workflows/{workflow_id}",
+                "name": "Canonical Tanukura Workflow Playbook",
+                "title": "Tanukura Workflow Playbook",
+                "description": "Exact ordered tool steps, entrypoints, and rollback invariants for a workflow ID.",
+                "mimeType": "application/json",
+            },
+            {
+                "uriTemplate": "bento://map/{repo}",
+                "name": "Native Rust Python Repo Map",
+                "title": "Tanukura Rust Repo Map",
+                "description": "Tier-1 module exports, typed signatures, and line coordinates for a TANUKURA repo.",
+                "mimeType": "application/json",
+            },
+            {
+                "uriTemplate": "bento://oauth/{provider}",
+                "name": "Redacted key-keep OAuth Connection Status",
+                "title": "key-keep OAuth Provider Status",
+                "description": "Redacted metadata for a single stored OAuth provider (never exposes raw tokens).",
+                "mimeType": "application/json",
+            },
+            {
+                "uriTemplate": "bento://standards/{cartridge_id}",
+                "name": "Cartridge Governing Standards",
+                "title": "Cartridge Standards Registry",
+                "description": "Governing ISO/IETF/W3C/NIST/Ecma standards for a Bento studio cartridge.",
+                "mimeType": "application/json",
+            },
+        ]
+
+    def complete_mcp_argument(self, ref: dict[str, Any], argument: dict[str, Any]) -> dict[str, Any]:
+        """Handle MCP `completion/complete` for resource URI templates and prompt names."""
+        ref_type = str(ref.get("type") or "")
+        arg_name = str(argument.get("name") or "").strip()
+        prefix = str(argument.get("value") or "").strip().lower()
+        candidates: list[str] = []
+
+        if ref_type == "ref/resource":
+            uri_tpl = str(ref.get("uri") or "")
+            if arg_name == "workflow_id" or "bento://workflows/" in uri_tpl:
+                from tanukura_bento.code_puppy.workflows import WORKFLOW_REGISTRY
+
+                candidates = [wf.id for wf in WORKFLOW_REGISTRY]
+            elif arg_name == "repo" or "bento://map/" in uri_tpl:
+                from tanukura_bento.code_puppy.repo_map import list_known_repos
+
+                candidates = list_known_repos()
+            elif arg_name == "provider" or "bento://oauth/" in uri_tpl:
+                from tanukura_bento.code_puppy.oauth_command import list_oauth_providers
+
+                prov_doc = list_oauth_providers()
+                candidates = [str(p["id"]) for p in prov_doc.get("providers", []) if isinstance(p, dict) and p.get("id")]
+            elif arg_name == "cartridge_id" or "bento://standards/" in uri_tpl:
+                candidates = [spec.id for spec in CARTRIDGES]
+        elif ref_type == "ref/prompt":
+            candidates = [p["name"] for p in self.list_mcp_prompts()]
+
+        matched = [c for c in candidates if not prefix or c.lower().startswith(prefix)]
+        total = len(matched)
+        limited = matched[:100]
+        return {
+            "completion": {
+                "values": limited,
+                "total": total,
+                "hasMore": total > len(limited),
+            }
+        }
+
+    def set_log_level(self, level: str) -> None:
+        """Validate and apply RFC 5424 MCP logging level (`logging/setLevel`)."""
+        norm = (level or "").strip().lower()
+        if norm not in MCP_LOG_LEVELS:
+            raise KeyError(f"Invalid MCP log level {level!r}; expected one of: {', '.join(MCP_LOG_LEVELS)}")
+        self._log_level = norm
+
     def read_mcp_resource(self, uri: str) -> dict[str, Any]:
         if uri == "bento://loadout/status":
             status_obj = self._execute_loadout_meta_tool({"action": "status"})
@@ -547,6 +722,22 @@ class BentoMCPDispatcher:
                     }
                 ]
             }
+        if uri.startswith("bento://oauth/"):
+            from tanukura_bento.code_puppy.oauth_command import get_oauth_status
+
+            prov = uri.split("bento://oauth/", 1)[1].strip("/")
+            st = get_oauth_status(prov)
+            if not st.get("ok"):
+                raise KeyError(str(st.get("error") or f"Invalid OAuth provider {prov!r}"))
+            return {
+                "contents": [
+                    {
+                        "uri": uri,
+                        "mimeType": "application/json",
+                        "text": json.dumps(st, indent=2, ensure_ascii=False),
+                    }
+                ]
+            }
         if uri.startswith("bento://standards/"):
             cid = uri.split("bento://standards/", 1)[1].strip("/")
             spec = CARTRIDGE_BY_ID.get(cid)
@@ -586,6 +777,7 @@ class BentoMCPDispatcher:
             if method == "initialize":
                 client_ver = str(params.get("protocolVersion") or DEFAULT_MCP_VERSION)
                 negotiated = client_ver if client_ver in SUPPORTED_MCP_VERSIONS else SUPPORTED_MCP_VERSIONS[0]
+                self._protocol_version = negotiated
                 return (
                     {
                         "jsonrpc": "2.0",
@@ -595,15 +787,25 @@ class BentoMCPDispatcher:
                             "capabilities": {
                                 "tools": {"listChanged": True},
                                 "prompts": {"listChanged": True},
-                                "resources": {"listChanged": False},
+                                "resources": {"subscribe": False, "listChanged": False},
+                                "logging": {},
+                                "completions": {},
                             },
                             "serverInfo": {
                                 "name": "tanukura-bento",
+                                "title": "Tanukura · Bento Platform MCP",
                                 "version": BENTO_VERSION,
                             },
                             "instructions": (
-                                "狸 Tanukura · Bento Suite MCP server. Active tools follow your Bento TUI loadout "
-                                "(`uv run bento tui`). Call `tanukura_bento_loadout` to inspect or switch presets."
+                                "狸 Tanukura · Bento Platform MCP server (MCP 2025-06-18 / 2025-03-26). "
+                                "Active domain tools follow your Bento TUI loadout (`bento tui`). "
+                                "Call `tanukura_bento_loadout` to: "
+                                "(1) route multi-tool tasks (`action='workflow_next'`, `action='workflows'`), "
+                                "(2) query the native Rust Python AST repo-map (`action='repo_map'`, target='<repo>:<query>' or '<repo>:callers:<sym>' or '<repo>:audit'), "
+                                "(3) inspect redacted `key-keep` OAuth 2.0 connections (`action='oauth_providers'` / `action='oauth_status'`), "
+                                "(4) check durable Podman `/sandbox` readiness (`action='sandbox_doctor'`), or "
+                                "(5) enable/disable cartridges and switch presets (`action='apply_preset'` / `'enable'` / `'disable'`). "
+                                "Never request raw passwords or secrets — guide humans to `/t oauth login`."
                             ),
                         },
                     },
@@ -636,9 +838,25 @@ class BentoMCPDispatcher:
             if method == "resources/list":
                 return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": self.list_mcp_resources()}}, []
 
+            if method == "resources/templates/list":
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"resourceTemplates": self.list_mcp_resource_templates()},
+                }, []
+
             if method == "resources/read":
                 uri = str(params.get("uri") or "")
                 return {"jsonrpc": "2.0", "id": req_id, "result": self.read_mcp_resource(uri)}, []
+
+            if method == "completion/complete":
+                ref = params.get("ref") if isinstance(params.get("ref"), dict) else {}
+                arg = params.get("argument") if isinstance(params.get("argument"), dict) else {}
+                return {"jsonrpc": "2.0", "id": req_id, "result": self.complete_mcp_argument(ref, arg)}, []
+
+            if method == "logging/setLevel":
+                self.set_log_level(str(params.get("level") or ""))
+                return {"jsonrpc": "2.0", "id": req_id, "result": {}}, []
 
             return (
                 {
@@ -906,12 +1124,36 @@ def run_stdio_mcp_server(
 
 
 def mount_mcp_http_routes(app: FastAPI, *, puppy_home: Path | None = None) -> APIRouter:
-    """Mount MCP `2025-03-26` Streamable HTTP routes (`/mcp`) onto a FastAPI app (e.g. Bento Hub `:8760/mcp`)."""
+    """Mount MCP `2025-06-18` / `2025-03-26` Streamable HTTP routes (`/mcp`) onto a FastAPI app."""
     router = APIRouter(tags=["mcp"])
     dispatcher = BentoMCPDispatcher(puppy_home=puppy_home)
+    sessions_lock = threading.Lock()
+    active_sessions: dict[str, str] = {}
+
+    def _mcp_headers(session_id: str | None = None, protocol_version: str | None = None) -> dict[str, str]:
+        hdrs = {"MCP-Protocol-Version": protocol_version or dispatcher._protocol_version}
+        if session_id:
+            hdrs["Mcp-Session-Id"] = session_id
+        return hdrs
 
     @router.post("/mcp", dependencies=[Depends(require_bento_token)])
     async def handle_mcp_post(request: Request) -> Response:
+        req_session = (request.headers.get("mcp-session-id") or "").strip()
+        req_proto = (request.headers.get("mcp-protocol-version") or "").strip()
+        if req_proto and req_proto not in SUPPORTED_MCP_VERSIONS:
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {
+                        "code": -32600,
+                        "message": f"Unsupported MCP-Protocol-Version {req_proto!r}; supported: {', '.join(SUPPORTED_MCP_VERSIONS)}",
+                    },
+                },
+                status_code=400,
+                headers=_mcp_headers(),
+            )
+
         raw_cl = request.headers.get("content-length")
         if raw_cl is not None:
             try:
@@ -941,6 +1183,16 @@ def mount_mcp_http_routes(app: FastAPI, *, puppy_home: Path | None = None) -> AP
                 status_code=400,
             )
 
+        is_initialize = isinstance(payload, dict) and payload.get("method") == "initialize"
+        if req_session and not is_initialize:
+            with sessions_lock:
+                if req_session not in active_sessions:
+                    return JSONResponse(
+                        {"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": "Unknown or expired Mcp-Session-Id"}},
+                        status_code=404,
+                        headers=_mcp_headers(),
+                    )
+
         if isinstance(payload, list):
             batch_out: list[dict[str, Any]] = []
             for item in payload:
@@ -948,9 +1200,10 @@ def mount_mcp_http_routes(app: FastAPI, *, puppy_home: Path | None = None) -> AP
                     resp, _ = dispatcher.handle_jsonrpc_message(item)
                     if resp is not None:
                         batch_out.append(resp)
+            hdrs = _mcp_headers(session_id=req_session or None, protocol_version=req_proto or None)
             if not batch_out:
-                return Response(status_code=202)
-            return JSONResponse(batch_out)
+                return Response(status_code=202, headers=hdrs)
+            return JSONResponse(batch_out, headers=hdrs)
 
         if not isinstance(payload, dict):
             return JSONResponse(
@@ -959,19 +1212,65 @@ def mount_mcp_http_routes(app: FastAPI, *, puppy_home: Path | None = None) -> AP
             )
 
         resp, _ = dispatcher.handle_jsonrpc_message(payload)
+        issued_session = req_session or None
+        negotiated_ver = req_proto or dispatcher._protocol_version
+        if is_initialize and resp is not None and "result" in resp:
+            negotiated_ver = str(resp["result"].get("protocolVersion") or negotiated_ver)
+            issued_session = secrets.token_urlsafe(24)
+            with sessions_lock:
+                active_sessions[issued_session] = negotiated_ver
+
+        hdrs = _mcp_headers(session_id=issued_session, protocol_version=negotiated_ver)
         if resp is None:
-            return Response(status_code=202)
-        return JSONResponse(resp)
+            return Response(status_code=202, headers=hdrs)
+        return JSONResponse(resp, headers=hdrs)
+
+    @router.delete("/mcp", dependencies=[Depends(require_bento_token)])
+    async def handle_mcp_delete(request: Request) -> Response:
+        req_session = (request.headers.get("mcp-session-id") or "").strip()
+        if not req_session:
+            return JSONResponse({"detail": "Missing Mcp-Session-Id header"}, status_code=400)
+        with sessions_lock:
+            existed = active_sessions.pop(req_session, None) is not None
+        if not existed:
+            return JSONResponse({"detail": "Unknown Mcp-Session-Id"}, status_code=404)
+        return Response(status_code=204, headers=_mcp_headers())
 
     @router.get("/mcp")
-    async def handle_mcp_info() -> dict[str, Any]:
-        return {
+    async def handle_mcp_info(request: Request) -> Response:
+        accept = (request.headers.get("accept") or "").lower()
+        info_payload = {
             "server": "tanukura-bento",
+            "title": "Tanukura · Bento Platform MCP",
             "version": BENTO_VERSION,
             "transport": "streamable-http",
             "protocolVersions": list(SUPPORTED_MCP_VERSIONS),
             "activeToolCount": len(dispatcher.list_mcp_tools()),
+            "capabilities": {
+                "tools": True,
+                "prompts": True,
+                "resources": True,
+                "resourceTemplates": True,
+                "completions": True,
+                "logging": True,
+                "sessions": True,
+            },
         }
+        if "text/event-stream" in accept:
+            event_body = (
+                "retry: 5000\n"
+                "event: endpoint\n"
+                f"data: {json.dumps(info_payload, ensure_ascii=False)}\n\n"
+            )
+            return StreamingResponse(
+                iter([event_body]),
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    **_mcp_headers(),
+                },
+            )
+        return JSONResponse(info_payload, headers=_mcp_headers())
 
     app.include_router(router)
     return router
@@ -990,8 +1289,9 @@ def create_standalone_mcp_http_app(
         allow_origins=loopback_allowed_origins(host, port),
         allow_origin_regex=LOOPBACK_ORIGIN_REGEX if port is None else None,
         allow_credentials=True,
-        allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type", "X-Bento-Token"],
+        allow_methods=["GET", "POST", "DELETE"],
+        allow_headers=["Content-Type", "X-Bento-Token", "Mcp-Session-Id", "MCP-Protocol-Version", "Accept"],
+        expose_headers=["Mcp-Session-Id", "MCP-Protocol-Version"],
     )
 
     pinned_hosts = loopback_allowed_hosts(host, port)
