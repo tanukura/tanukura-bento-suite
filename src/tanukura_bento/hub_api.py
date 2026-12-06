@@ -236,6 +236,28 @@ def mount_hub_routes(
     def health() -> dict[str, Any]:
         return {"status": "ok", "app": "bento-hub", "version": BENTO_VERSION}
 
+    # --- Canonical Tool-Chaining Workflows & Next-Step Router (read-only) ---
+    @app.get("/api/hub/workflows")
+    def hub_list_workflows() -> dict[str, Any]:
+        from tanukura_bento.code_puppy.workflows import export_workflow_manifest
+
+        return export_workflow_manifest()
+
+    @app.get("/api/hub/workflows/next")
+    def hub_workflow_next(q: str = "", step: str = "", outcome: str = "ok") -> dict[str, Any]:
+        from tanukura_bento.code_puppy.workflows import recommend_next_step
+
+        return recommend_next_step(q, current_step=step, outcome=outcome)
+
+    @app.get("/api/hub/workflows/{workflow_id}")
+    def hub_get_workflow(workflow_id: str) -> dict[str, Any]:
+        from tanukura_bento.code_puppy.workflows import get_workflow
+
+        data = get_workflow(workflow_id)
+        if data is None:
+            raise HTTPException(status_code=404, detail=f"Unknown workflow {workflow_id!r}")
+        return data
+
     @app.post("/api/hub/nodes/doctor", dependencies=[Depends(require_bento_token)])
     def hub_nodes_doctor(payload: NodeDoctorPayload) -> dict[str, Any]:
         return run_cluster_doctor(

@@ -58,6 +58,9 @@ def format_help_overview() -> str:
         "  /t sync                    Install/refresh all bento.* Universal Constructor tools",
         "  /t bento [status|ports|events|open]  Inspect Bento peers or launch Web Hub (:8760)",
         "  /t tensor [status|models|plan|swap|unload|temp c|f]  cluster & local GPU models (dry-run unless --execute)",
+        "  /t workflows [--json]      List canonical Tanukura tool-chaining workflows",
+        "  /t workflow <id> [--json]  Inspect exact steps, entrypoints & rollback rules for a workflow",
+        "  /t next <intent|id:step:outcome> [--json]  Route next tool/cartridge for an intent or step outcome",
         "",
         "Standards-Governed Studio Subcommands (always available, 0 LLM tokens):",
     ]
@@ -348,6 +351,11 @@ def handle_tanukura_command(
 
     if sub == "bento":
         return handle_bento_subcommand(rest)
+
+    if sub in ("workflows", "workflow", "next"):
+        from tanukura_bento.code_puppy.workflows import handle_workflows_subcommand
+
+        return handle_workflows_subcommand(sub, rest)
 
     if sub == "tensor":  # tanukura-tensor (tensor_feed + its CLI); see tensor_command.py
         from tanukura_bento.code_puppy.tensor_command import handle_tensor_command

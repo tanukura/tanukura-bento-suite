@@ -90,15 +90,25 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["status", "list_presets", "apply_preset", "enable", "disable", "doctor"],
-                "description": "Operation to perform on the shared Tanukura Bento loadout.",
+                "enum": [
+                    "status",
+                    "list_presets",
+                    "apply_preset",
+                    "enable",
+                    "disable",
+                    "doctor",
+                    "workflows",
+                    "workflow_next",
+                ],
+                "description": "Operation to perform on the shared Tanukura Bento loadout or workflow registry.",
                 "default": "status",
             },
             "target": {
                 "type": "string",
                 "description": (
                     "Preset ID/name for `apply_preset` (e.g. `visual`, `minimal`, `full`, or custom preset), "
-                    "or cartridge ID/alias for `enable`/`disable` (e.g. `chroma-canon`, `layout-lens`, `audio`, `folio`, `mesh`, `cipher`, `vm`)."
+                    "cartridge ID/alias for `enable`/`disable` (e.g. `chroma-canon`, `layout-lens`, `audio`, `folio`, `mesh`, `cipher`, `vm`), "
+                    "optional workflow ID for `workflows`, or intent / `workflow:step:outcome` query for `workflow_next`."
                 ),
             },
         },
@@ -187,6 +197,21 @@ class BentoMCPDispatcher:
             rt["total_registered_tools"] = len(self._all_tools())
             rt["active_mcp_tools"] = len(self.list_mcp_tools())
             return {"ok": True, "runtime": rt, "token_summary": get_suite_token_summary(puppy_home=self._puppy_home)}
+
+        if action == "workflows":
+            from tanukura_bento.code_puppy.workflows import export_workflow_manifest, get_workflow
+
+            if target:
+                wf_doc = get_workflow(target)
+                if wf_doc is None:
+                    return {"ok": False, "error": f"Unknown workflow {target!r}."}
+                return {"ok": True, **wf_doc}
+            return {"ok": True, **export_workflow_manifest()}
+
+        if action == "workflow_next":
+            from tanukura_bento.code_puppy.workflows import recommend_next_step
+
+            return {"ok": True, "recommendation": recommend_next_step(target)}
 
         # Default: `status`
         cfg = load_config(self._puppy_home)
@@ -364,7 +389,13 @@ class BentoMCPDispatcher:
                 "name": "Tanukura Bento Active Loadout & Token Budget",
                 "mimeType": "application/json",
                 "description": "Current enabled/disabled state of all 8 cartridges, presets, and token savings.",
-            }
+            },
+            {
+                "uri": "bento://workflows/manifest",
+                "name": "Tanukura Canonical Tool-Chaining Workflows",
+                "mimeType": "application/json",
+                "description": "Machine-readable workflow registry, step transitions, entrypoints, and invariants.",
+            },
         ]
         for spec in CARTRIDGES:
             resources.append(
@@ -389,6 +420,33 @@ class BentoMCPDispatcher:
                     }
                 ]
             }
+        if uri == "bento://workflows/manifest":
+            from tanukura_bento.code_puppy.workflows import export_workflow_manifest
+
+            return {
+                "contents": [
+                    {
+                        "uri": uri,
+                        "mimeType": "application/json",
+                        "text": json.dumps(export_workflow_manifest(), indent=2, ensure_ascii=False),
+                    }
+                ]
+            }
+        if uri.startswith("bento://workflows/"):
+            from tanukura_bento.code_puppy.workflows import get_workflow
+
+            wf_id = uri.split("bento://workflows/", 1)[1].strip("/")
+            wf_doc = get_workflow(wf_id)
+            if wf_doc is not None:
+                return {
+                    "contents": [
+                        {
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": json.dumps(wf_doc, indent=2, ensure_ascii=False),
+                        }
+                    ]
+                }
         if uri.startswith("bento://standards/"):
             cid = uri.split("bento://standards/", 1)[1].strip("/")
             spec = CARTRIDGE_BY_ID.get(cid)

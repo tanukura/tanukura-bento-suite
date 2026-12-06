@@ -44,6 +44,9 @@ _TOP_LEVEL_ITEMS: tuple[tuple[str, str], ...] = (
     ("cipher", SUBCOMMANDS["cipher"].description),
     ("vm", SUBCOMMANDS["vm"].description),
     ("bento", "狸 Bento Suite · Local service health, ports, Event Bus & Web Hub (:8760)"),
+    ("workflows", "狸 List canonical Tanukura tool-chaining workflows (--json)"),
+    ("workflow", "狸 Inspect steps, entrypoints & rollback rules for a workflow ID"),
+    ("next", "狸 Recommend next tool/step for an intent or workflow:step:outcome"),
     ("status", "狸 Show active cartridge loadout, token savings & Bento peer health"),
     ("enable", "狸 Enable a Tanukura cartridge (or 'all') for the active LLM agent"),
     ("disable", "狸 Disable a Tanukura cartridge (or 'all') to save context tokens"),
@@ -195,6 +198,19 @@ class TanukuraCompleter(_BaseCompleter):
                             start_position=start_pos,
                             display=p_name,
                             display_meta=f"{p['name']} — {p['description']}",
+                        )
+                return
+
+            if subcmd_low in ("workflow", "next"):
+                from tanukura_bento.code_puppy.workflows import WORKFLOW_REGISTRY
+
+                for wf in WORKFLOW_REGISTRY:
+                    if wf.id.startswith(partial_low):
+                        yield Completion(
+                            wf.id,
+                            start_position=start_pos,
+                            display=wf.id,
+                            display_meta=f"[{wf.category}] {wf.title}",
                         )
                 return
             return
