@@ -106,8 +106,8 @@ TOOL_GROUPS: tuple[ToolGroupSpec, ...] = (
     ToolGroupSpec(
         id="web_and_networking",
         title="Web, Networking, Sockets & Live Stream Tools",
-        summary="Browser automation/scraping, web portal UI, real-time WebSocket/console telemetry, and live stream drift monitoring.",
-        subgroups=("web_and_browser", "sockets_and_rpc", "stream_monitoring"),
+        summary="External API capability scanning/translation, browser automation, web portal UI, real-time WebSockets, and stream drift monitoring.",
+        subgroups=("api_bridging", "web_and_browser", "sockets_and_rpc", "stream_monitoring"),
     ),
     ToolGroupSpec(
         id="compute_and_sandboxing",
@@ -239,6 +239,23 @@ TOOL_MANIFEST_ENTRIES: tuple[ToolEntry, ...] = (
         workflows=("agent-oauth-connect",),
     ),
     # --- 3. web_and_networking ---
+    ToolEntry(
+        id="api-atlas",
+        name="API Atlas",
+        group="web_and_networking",
+        subgroup="api_bridging",
+        kind="tool",
+        repo_path="tanukura-tools/api-atlas",
+        summary="FastAPI external API capability scanner (OpenAPI 3.x/Swagger, OIDC RFC 8414, MCP), drift detector, and schema-validated payload translator.",
+        when_to_use="Scan an external API to learn its exact operations/schemas, detect upstream drift, or translate external JSON cleanly into Tanukura.",
+        keywords=("api", "openapi", "swagger", "fastapi", "scan", "bridge", "translate", "atlas", "drift", "external", "oidc", "schema"),
+        slash_command="/t api [scan|list|show|invoke]",
+        cli="api-atlas",
+        mcp_surface="tanukura_bento_loadout(action='api_scan'|'api_list')",
+        http_surface="GET/POST /api/hub/atlas/{apis,scan,translate,invoke}",
+        resource_uri="bento://atlas/apis",
+        safety_tier="network_egress",
+    ),
     ToolEntry(
         id="web-weaver",
         name="Web Weaver",

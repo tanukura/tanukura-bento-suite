@@ -52,6 +52,7 @@ APP_SECURITY_TARGETS: list[tuple[str, Path, int, bool]] = [
     ("pr-proctor", _tool_repo("pr-proctor") / "src" / "pr_proctor" / "api.py", 23, True),
     ("stream-steward", _tool_repo("stream-steward") / "src" / "stream_steward" / "api.py", 8, True),
     ("vm-vanguard", _tool_repo("vm-vanguard") / "src" / "vm_vanguard" / "bento_bridge.py", 9, True),
+    ("api-atlas", _tool_repo("api-atlas") / "src" / "api_atlas" / "app.py", 4, True),
 ]
 
 

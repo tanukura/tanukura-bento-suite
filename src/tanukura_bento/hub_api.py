@@ -356,6 +356,19 @@ def mount_hub_routes(
             raise HTTPException(status_code=404, detail=res.get("error", "Unknown manifest group"))
         return res
 
+    # --- External API Capability Scanner & Translator (`api-atlas`, /api/hub/atlas/*) ---
+    try:
+        import sys as _sys
+
+        _atlas_src = Path(__file__).resolve().parents[3] / "tanukura-tools" / "api-atlas" / "src"
+        if _atlas_src.is_dir() and str(_atlas_src) not in _sys.path:
+            _sys.path.insert(0, str(_atlas_src))
+        from api_atlas.app import create_atlas_router
+
+        app.include_router(create_atlas_router(prefix="/api/hub/atlas"))
+    except ImportError:
+        pass
+
     @app.post("/api/hub/nodes/doctor", dependencies=[Depends(require_bento_token)])
     def hub_nodes_doctor(payload: NodeDoctorPayload) -> dict[str, Any]:
         return run_cluster_doctor(

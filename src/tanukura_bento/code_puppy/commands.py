@@ -65,6 +65,7 @@ def format_help_overview() -> str:
         "  /t map <repo> [query <q>|callers <sym>|audit] [--json]  Native Rust Python repo-map & AST audit",
         "  /t sandbox [doctor|build|cleanup|stop|run ...]  Standalone rootless Podman Linux /sandbox (graceful SIGTERM)",
         "  /t oauth [providers|login|status|refresh|logout]  OAuth 2.0 Device Flow (RFC 8628) & Loopback PKCE via key-keep",
+        "  /t api [scan <url>|list|show <id>|invoke|delete]  External API capability scanner & translator (api-atlas)",
         "",
         "Standards-Governed Studio Subcommands (always available, 0 LLM tokens):",
     ]
@@ -392,6 +393,27 @@ def handle_tanukura_command(
         from tanukura_bento.code_puppy.oauth_command import handle_oauth_subcommand
 
         return handle_oauth_subcommand(rest)
+
+    if sub == "api":
+        import io
+        import sys
+        from contextlib import redirect_stdout
+
+        atlas_src = Path(__file__).resolve().parents[4] / "tanukura-tools" / "api-atlas" / "src"
+        if atlas_src.is_dir() and str(atlas_src) not in sys.path:
+            sys.path.insert(0, str(atlas_src))
+        try:
+            from api_atlas.cli import main as atlas_main
+        except ImportError as exc:
+            return f"狸 api-atlas unavailable: {exc}"
+        tokens = list(rest) or ["list"]
+        buf = io.StringIO()
+        try:
+            with redirect_stdout(buf):
+                atlas_main(tokens)
+        except SystemExit:
+            pass
+        return buf.getvalue().rstrip()
 
     if sub == "tensor":  # tanukura-tensor (tensor_feed + its CLI); see tensor_command.py
         from tanukura_bento.code_puppy.tensor_command import handle_tensor_command

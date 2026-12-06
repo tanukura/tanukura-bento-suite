@@ -172,10 +172,13 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                     "oauth_status",
                     "sandbox_doctor",
                     "sandbox_run",
+                    "api_scan",
+                    "api_list",
                 ],
                 "description": (
                     "Operation to perform on the shared Tanukura Bento loadout, grouped tool manifest, "
-                    "workflow registry, Rust repo map, redacted key-keep OAuth status, or Podman /sandbox."
+                    "workflow registry, Rust repo map, redacted key-keep OAuth status, Podman /sandbox, "
+                    "or external API Atlas capability scanner."
                 ),
                 "default": "status",
             },
@@ -187,7 +190,8 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                     "cartridge ID/alias for `enable`/`disable`; "
                     "optional workflow ID for `workflows`; intent / `workflow:step:outcome` for `workflow_next`; "
                     "`<repo>` / `<repo>:<query>` / `<repo>:callers:<sym>` / `<repo>:audit` for `repo_map`; "
-                    "optional provider ID for `oauth_status`; or shell command string for `sandbox_run`."
+                    "optional provider ID for `oauth_status`; shell command string for `sandbox_run`; "
+                    "remote URL (`<url>` or `<api_id>=<url>`) for `api_scan`; or optional `<api_id>` for `api_list`."
                 ),
             },
         },
@@ -401,6 +405,37 @@ class BentoMCPDispatcher:
             except ValueError:
                 parsed = {"output": raw}
             return {"ok": rc == 0, "returncode": rc, "sandbox": parsed}
+
+        if action in ("api_scan", "api_list"):
+            atlas_src = Path(__file__).resolve().parents[3] / "tanukura-tools" / "api-atlas" / "src"
+            if atlas_src.is_dir() and str(atlas_src) not in sys.path:
+                sys.path.insert(0, str(atlas_src))
+            try:
+                from api_atlas.scanner import AtlasError, list_atlases, load_atlas, scan_remote_api
+            except ImportError as exc:
+                return {"ok": False, "error": f"api-atlas unavailable: {exc}"}
+            if action == "api_list":
+                if target:
+                    try:
+                        atlas = load_atlas(target)
+                    except AtlasError as exc:
+                        return {"ok": False, "error": str(exc)}
+                    if atlas is None:
+                        return {"ok": False, "error": f"Unknown scanned API {target!r}."}
+                    return {"ok": True, **atlas.to_dict()}
+                items = list_atlases()
+                return {"ok": True, "count": len(items), "apis": items}
+            if not target:
+                return {"ok": False, "error": "Missing `target` URL (or `<api_id>=<url>`) for `api_scan`."}
+            api_name, scan_url = ("", target)
+            if "=" in target and not target.lower().startswith(("http://", "https://")):
+                api_name, scan_url = target.split("=", 1)
+            allow_loc = bool(arguments.get("allow_localhost", False))
+            try:
+                atlas = scan_remote_api(scan_url.strip(), api_id=api_name.strip(), allow_localhost=allow_loc)
+                return {"ok": True, **atlas.to_dict()}
+            except AtlasError as exc:
+                return {"ok": False, "error": str(exc)}
 
         # Default: `status`
         cfg = load_config(self._puppy_home)
@@ -619,6 +654,12 @@ class BentoMCPDispatcher:
                 "mimeType": "application/json",
                 "description": "Built-in RFC 8628 Device Flow & RFC 7636 Loopback PKCE OAuth provider specifications.",
             },
+            {
+                "uri": "bento://atlas/apis",
+                "name": "Tanukura API Atlas — Scanned External APIs",
+                "mimeType": "application/json",
+                "description": "Summary of all remote OpenAPI/OIDC/MCP APIs scanned by api-atlas.",
+            },
         ]
         for spec in CARTRIDGES:
             resources.append(
@@ -663,6 +704,13 @@ class BentoMCPDispatcher:
                 "mimeType": "application/json",
             },
             {
+                "uriTemplate": "bento://atlas/{api_id}",
+                "name": "Scanned External API Capability Atlas",
+                "title": "API Atlas Entry",
+                "description": "Full discovered operations, JSON Schemas, OIDC endpoints, and drift report for a scanned external API.",
+                "mimeType": "application/json",
+            },
+            {
                 "uriTemplate": "bento://standards/{cartridge_id}",
                 "name": "Cartridge Governing Standards",
                 "title": "Cartridge Standards Registry",
@@ -699,6 +747,14 @@ class BentoMCPDispatcher:
                 candidates = [str(p["id"]) for p in prov_doc.get("providers", []) if isinstance(p, dict) and p.get("id")]
             elif arg_name == "cartridge_id" or "bento://standards/" in uri_tpl:
                 candidates = [spec.id for spec in CARTRIDGES]
+            elif arg_name == "api_id" or "bento://atlas/" in uri_tpl:
+                atlas_src = Path(__file__).resolve().parents[3] / "tanukura-tools" / "api-atlas" / "src"
+                if atlas_src.is_dir() and str(atlas_src) not in sys.path:
+                    sys.path.insert(0, str(atlas_src))
+                with contextlib.suppress(ImportError):
+                    from api_atlas.scanner import list_atlases
+
+                    candidates = [str(a["api_id"]) for a in list_atlases() if a.get("api_id")]
         elif ref_type == "ref/prompt":
             candidates = [p["name"] for p in self.list_mcp_prompts()]
 
@@ -853,6 +909,31 @@ class BentoMCPDispatcher:
                         "uri": uri,
                         "mimeType": "application/json",
                         "text": json.dumps(st, indent=2, ensure_ascii=False),
+                    }
+                ]
+            }
+        if uri == "bento://atlas/apis":
+            res = self._execute_loadout_meta_tool({"action": "api_list"})
+            return {
+                "contents": [
+                    {
+                        "uri": uri,
+                        "mimeType": "application/json",
+                        "text": json.dumps(res, indent=2, ensure_ascii=False),
+                    }
+                ]
+            }
+        if uri.startswith("bento://atlas/"):
+            aid = uri.split("bento://atlas/", 1)[1].strip("/")
+            res = self._execute_loadout_meta_tool({"action": "api_list", "target": aid})
+            if not res.get("ok"):
+                raise KeyError(str(res.get("error") or f"Unknown scanned API {aid!r}"))
+            return {
+                "contents": [
+                    {
+                        "uri": uri,
+                        "mimeType": "application/json",
+                        "text": json.dumps(res, indent=2, ensure_ascii=False),
                     }
                 ]
             }

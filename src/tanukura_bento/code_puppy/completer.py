@@ -51,6 +51,7 @@ _TOP_LEVEL_ITEMS: tuple[tuple[str, str], ...] = (
     ("map", "狸 Fast native Rust Python repo-map, symbol query, callers & AST audit"),
     ("sandbox", "狸 Standalone rootless Podman Linux /sandbox (durable leases & graceful shutdown)"),
     ("oauth", "狸 OAuth 2.0 Device Flow (RFC 8628) & Loopback PKCE into key-keep OS vault"),
+    ("api", "狸 External API capability scanner (OpenAPI/OIDC/MCP) & lossless translator (api-atlas)"),
     ("status", "狸 Show active cartridge loadout, token savings & Bento peer health"),
     ("enable", "狸 Enable a Tanukura cartridge (or 'all') for the active LLM agent"),
     ("disable", "狸 Disable a Tanukura cartridge (or 'all') to save context tokens"),
@@ -284,6 +285,23 @@ class TanukuraCompleter(_BaseCompleter):
                             opt,
                             start_position=start_pos,
                             display=opt,
+                            display_meta=desc,
+                        )
+                return
+
+            if subcmd_low == "api":
+                for act, desc in (
+                    ("scan", "Scan a remote OpenAPI/OIDC/MCP URL and cache its capability atlas"),
+                    ("list", "List all scanned remote APIs and safety summaries"),
+                    ("show", "Inspect discovered operations & schemas for a scanned API ID"),
+                    ("invoke", "Pre-flight validate & invoke (dry-run default) a scanned operation"),
+                    ("delete", "Remove a cached remote API atlas"),
+                ):
+                    if act.startswith(partial_low):
+                        yield Completion(
+                            act,
+                            start_position=start_pos,
+                            display=act,
                             display_meta=desc,
                         )
                 return
