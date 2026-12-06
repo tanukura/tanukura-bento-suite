@@ -64,6 +64,7 @@ _WAVE_MAPPER = 0xFFFFFFFF
 
 _DRAWER_RESULT_TO_SFX: dict[str, str] = {
     "nav": "nav",
+    "select": "select",
     "inserted": "cart_insert",
     "open-cartridges": "select",
     "open-cheats": "select",

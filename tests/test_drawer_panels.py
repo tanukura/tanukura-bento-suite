@@ -56,9 +56,10 @@ def test_a_panel_the_table_does_not_know_sorts_last() -> None:
 
 
 def test_every_known_panel_is_reachable() -> None:
-    """`ctrl+f` and `ctrl+t` are removed; `alt+y` cycles and reaches every drawer tab."""
+    """`alt+m`/`alt+y`/`ctrl+f`/`ctrl+t` are removed; `alt+t` focuses drawer and `Tab` cycles every tab."""
     assert drawer_panels.PANEL_CHORDS == ()
-    assert drawer_panels.PANEL_CYCLE_KEYS == ("alt-y",)
+    assert drawer_panels.DRAWER_FOCUS_KEYS == ("alt-t", "alt+t")
+    assert drawer_panels.PANEL_CYCLE_KEYS == ("tab",)
     tabs = drawer_panels.DRAWER_PANELS
     current = tabs[0]
     visited = {current}
@@ -68,18 +69,21 @@ def test_every_known_panel_is_reachable() -> None:
     assert visited == set(tabs)
 
 
-def test_alt_y_cycles_and_wraps_back_to_the_main_screen() -> None:
-    """`alt+y` is the one chord that walks every dashboard and finds its way home."""
-    assert drawer_panels.PANEL_CYCLE_KEYS[0] == "alt-y"
+def test_tab_cycles_and_wraps_back_to_the_main_screen() -> None:
+    """`Tab` (while focused) walks every dashboard and wraps back home."""
+    assert drawer_panels.PANEL_CYCLE_KEYS[0] == "tab"
     tabs = drawer_panels.DRAWER_PANELS
     walked = [drawer_panels.panel_after(tabs, panel, 1) for panel in tabs]
-    assert walked == list(tabs[1:]) + [tabs[0]]  # compute wraps to tensor, so the main screen is one press away
+    assert walked == list(tabs[1:]) + [tabs[0]]
 
 
 def test_only_live_drawer_chords_are_bound() -> None:
-    """Timeline chords (`alt+s`, `alt+/-`, `alt+p`) and `ctrl+f`/`ctrl+t` are unbound; `alt+y` cycles tabs."""
+    """Timeline chords and `alt+m`/`alt+y`/`ctrl+f`/`ctrl+t` are unbound; `alt+t` + `Tab` + `Shift+Tab` + `alt+f` rule."""
     assert drawer_panels.PANEL_CHORDS == ()
-    assert drawer_panels.PANEL_CYCLE_KEYS == ("alt-y",)
+    assert drawer_panels.DRAWER_FOCUS_KEYS == ("alt-t", "alt+t")
+    assert drawer_panels.PANEL_CYCLE_KEYS == ("tab",)
+    assert "shift-tab" in drawer_panels.BENTO_JUMP_KEYS
+    assert "alt-f" in drawer_panels.FAVORITE_TOGGLE_KEYS
     assert drawer_panels.PANEL_SCOPE_KEYS == ()
     assert drawer_panels.PANEL_SCRUB_BACK_KEYS == ()
     assert drawer_panels.PANEL_SCRUB_FWD_KEYS == ()

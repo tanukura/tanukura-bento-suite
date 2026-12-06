@@ -80,11 +80,11 @@ def test_live_tensor_tab_renders_console_deck_and_no_timeline_chrome() -> None:
     assert "wagara background" in cfg_joined
     assert "LIVE PALETTE" in cfg_joined
 
-    # Focusing TUI CONFIGURATIONS with alt+m lets the user cycle background & restore defaults cleanly
+    # Focusing TUI CONFIGURATIONS with alt+t lets the user cycle background & restore defaults cleanly
     assert frame.tui_config is not None
     try:
         before_bg = frame.tui_config.current_state()["background_style"]
-        assert frame.handle_key("alt-m") == "panel"
+        assert frame.handle_key("alt-t") == "panel"
         assert frame.drawer_focus is True
         assert frame.handle_key("down") == "panel"  # theme
         assert frame.handle_key("down") == "panel"  # wagara background
@@ -110,16 +110,17 @@ def test_a_polled_compute_source_reaches_the_live_drawer() -> None:
 
 
 def test_removed_timeline_hotkeys_are_not_consumed_by_drawer() -> None:
-    """Timeline keys (`alt+s`, `alt+-`, `alt++`, `alt+p`) are backed out and no longer consumed."""
+    """Removed chords (`alt+m`, `alt+y`, timeline keys) are unbound and no longer consumed."""
     frame = _frame()
     frame.select_panel("tensor")
-    for key in ("alt-s", "alt--", "alt-+", "alt-=", "alt-p"):
+    for key in ("alt-m", "alt-y", "alt-s", "alt--", "alt-+", "alt-=", "alt-p"):
         assert frame.panel_key(key) is False
     hint = _ANSI.sub("", frame.drawer_hint_row(120))
     assert "ctrl+d drawer" in hint
+    assert "alt+t focus" in hint
     assert "alt←/→ width" in hint
-    assert "alt+y tab" in hint
-    assert "alt+m menu" in hint
+    assert "alt+y" not in hint
+    assert "alt+m" not in hint
     assert "alt+s" not in hint
     assert "alt+/-" not in hint
     assert "alt+p" not in hint
@@ -146,15 +147,21 @@ def test_split_column_polls_compute_source_live() -> None:
     assert calls[0] == 2
 
 
-def test_alt_m_focuses_menu_loads_samurai_katana_and_esc_returns_to_chat(tmp_path) -> None:
-    """`alt+m` focuses MENU so arrows/Enter load `SAMURAI-KATANA` without typing into prompt; `Esc` exits."""
+def test_alt_t_focuses_drawer_tab_cycles_tabs_and_alt_f_favorites(tmp_path) -> None:
+    """`alt+t` focuses drawer, `Tab` switches top tabs, `Enter` loads `SAMURAI-KATANA`, `alt+f` favorites, `alt+t`/`Esc` returns."""
     frame = _frame(tmp_path)
     assert frame.drawer_focus is False
-    assert frame.handle_key("alt-m") == "panel"
+    assert frame.handle_key("alt-t") == "panel"
     assert frame.drawer_focus is True
-    assert "esc chat" in _ANSI.sub("", frame.drawer_hint_row(120))
+    assert frame.active_panel == "tensor"
+    focused_hint = _ANSI.sub("", frame.drawer_hint_row(120))
+    assert "alt+t chat" in focused_hint
+    assert "tab tabs" in focused_hint
+    assert "shift+tab bento" in focused_hint
 
-    # Enter CARTRIDGES -> Enter SAMURAI-KATANA -> seated & blue READY!
+    # Tab to TTS -> Enter CARTRIDGES -> Enter SAMURAI-KATANA -> seated & blue READY!
+    assert frame.handle_key("tab") == "panel"
+    assert frame.active_panel == "tts"
     assert frame.handle_key("enter") == "panel"
     assert frame.compute.console_deck.menu_view == "cartridges"
     assert frame.handle_key("enter") == "panel"
@@ -162,8 +169,17 @@ def test_alt_m_focuses_menu_loads_samurai_katana_and_esc_returns_to_chat(tmp_pat
     assert frame.compute.console_deck.led_state == "ready"
     assert frame.prompt == ""
 
-    # Esc releases focus back to chat prompt.
-    assert frame.handle_key("escape") == "panel"
+    # Tab to ROM GENIE -> Shift+Tab into catalog -> Alt+F favorites top cheat!
+    assert frame.handle_key("tab") == "panel"
+    assert frame.active_panel == "rom_genie"
+    assert frame.rom_genie is not None
+    assert frame.handle_key("shift-tab") == "panel"
+    assert frame.rom_genie.focus_zone == "catalog"
+    assert frame.handle_key("alt-f") == "panel"
+    assert "FAVORITED" in frame.rom_genie.status_message
+
+    # alt+t releases focus back to chat prompt cleanly.
+    assert frame.handle_key("alt-t") == "panel"
     assert frame.drawer_focus is False
     frame.handle_key("h")
     assert frame.prompt == "h"
@@ -172,11 +188,12 @@ def test_alt_m_focuses_menu_loads_samurai_katana_and_esc_returns_to_chat(tmp_pat
 def test_emulator_tab_blasts_new_cartridge_into_tensor_menu(tmp_path) -> None:
     """Blasting a custom cartridge in EMULATOR makes it immediately selectable in TTS -> MENU."""
     frame = _frame(tmp_path)
-    assert frame.handle_key("alt-y") == "panel"
+    assert frame.handle_key("alt-t") == "panel"
+    assert frame.handle_key("tab") == "panel"
     assert frame.active_panel == "tts"
-    assert frame.handle_key("alt-y") == "panel"
+    assert frame.handle_key("tab") == "panel"
     assert frame.active_panel == "rom_genie"
-    assert frame.handle_key("alt-y") == "panel"
+    assert frame.handle_key("tab") == "panel"
     assert frame.active_panel == "emulator"
     frame.emulator.name = "SHOGUN-TP2"
     frame.emulator.workflow = "tp-cluster"

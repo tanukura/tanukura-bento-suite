@@ -2,10 +2,11 @@
 
 The drawer shows one panel at a time behind a tab strip. Stacking every section was
 fine with three of them, but Easel and Relay would leave nothing readable at 66
-columns, so a panel is a tab now: its chord selects it instead of hiding a stacked
-section. `alt+y` cycles the tabs — the one chord that reaches every dashboard and
-wraps back to the main one. The tab that was last picked is kept in `config.json`, so
-a restart comes back to it — and falls back to the first tab when that panel is gone.
+columns, so a panel is a tab now. `alt+t` toggles keyboard focus between Code Puppy
+chat and the drawer; once focused on the drawer, `Tab` cycles the top tabs, `Shift+Tab`
+jumps between bento boxes on the active tab, and `↑`/`↓` flows continuously across every
+bento box on the tab. The tab that was last picked is kept in `config.json`, so a restart
+comes back to it — and falls back to the first tab when that panel is gone.
 
 `TENSOR` leads, because a drawer that opens on the cluster is the one worth looking at
 first. The old GPU tab and token tab were two halves of one question, so they are one
@@ -27,8 +28,10 @@ from tanukura_tui.ui import ANSI_BOLD, ANSI_NORMAL_INTENSITY, ANSI_RESET, fg_hex
 from tanukura_bento.code_puppy.catalog import load_config, save_config
 
 __all__ = [
+    "BENTO_JUMP_KEYS",
     "DRAWER_FOCUS_KEYS",
     "DRAWER_PANELS",
+    "FAVORITE_TOGGLE_KEYS",
     "LEGEND_TOGGLE_KEYS",
     "PANEL_CHORDS",
     "PANEL_CYCLE_BACK_KEYS",
@@ -64,20 +67,26 @@ PANEL_TABS: dict[str, str] = {
 """The name on each tab."""
 
 PANEL_CHORDS: tuple[tuple[str, str], ...] = ()
-"""Direct panel chords (`ctrl+f`/`ctrl+t` removed — `alt+y` cycles tabs)."""
+"""Direct panel chords (removed — `alt+t` focuses the drawer and `Tab` cycles top tabs)."""
 
-PANEL_CYCLE_KEYS: tuple[str, ...] = ("alt-y",)
+PANEL_CYCLE_KEYS: tuple[str, ...] = ("tab",)
 PANEL_CYCLE_BACK_KEYS: tuple[str, ...] = ()
-"""Cycle the drawer tabs with `alt+y`."""
+"""Cycle the top drawer tabs with `Tab` while the drawer has keyboard focus."""
 
-DRAWER_FOCUS_KEYS: tuple[str, ...] = ("alt-m",)
-"""Toggle interactive keyboard focus onto the drawer MENU / EMULATOR (`Esc` returns to chat)."""
+BENTO_JUMP_KEYS: tuple[str, ...] = ("shift-tab", "backtab", "s-tab")
+"""Jump between bento boxes on the active drawer tab while focused."""
+
+DRAWER_FOCUS_KEYS: tuple[str, ...] = ("alt-t", "alt+t")
+"""Toggle interactive keyboard focus between Code Puppy chat and the drawer (`Esc` also returns to chat)."""
 
 LEGEND_TOGGLE_KEYS: tuple[str, ...] = ("alt-l",)
 """Show/hide `凡 LEGEND` on the `TENSOR` tab when Legend is enabled in `TUI CONFIGURATIONS`."""
 
+FAVORITE_TOGGLE_KEYS: tuple[str, ...] = ("alt-f", "alt+f")
+"""Toggle favorite on the highlighted ROM Genie Cheat Code (pinned to top in alphabetical group order)."""
+
 PANEL_JUMP_KEYS: tuple[str, ...] = ()
-"""Direct numeric tab jump chords (unused; `alt+y` cycles tabs)."""
+"""Direct numeric tab jump chords (unused; `Tab` cycles top tabs while drawer is focused)."""
 
 PANEL_SCOPE_KEYS: tuple[str, ...] = ()
 """Timeline zoom keys (backed out — COMPUTE runs live)."""

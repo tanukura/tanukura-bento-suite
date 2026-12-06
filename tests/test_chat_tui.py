@@ -168,19 +168,25 @@ def test_a_polled_source_feeds_the_drawer_each_frame() -> None:
 
 
 def test_a_panel_chord_selects_that_tab() -> None:
-    """`alt+y` switches the drawer without stacking; `ctrl-f`/`ctrl-t` are removed."""
+    """`alt+t` focuses the drawer and `Tab` switches tabs without stacking; `alt-m`/`alt-y`/`ctrl-f`/`ctrl-t` are removed."""
     frame = _frame()
     frame.add_panel(DrawerPanel("emulator", "EMULATOR", lambda width, height: ["  blaster"]))
     frame.push_compute(_sample(_device("gpu0", utilisation=42)))
     frame.select_panel("tensor")
-    assert frame.handle_key("alt-y") == "panel"
+    assert frame.handle_key("alt-t") == "panel"
+    assert frame.drawer_focus is True
+    assert frame.handle_key("tab") == "panel"
     assert frame.active_panel == "emulator"
     lines = _strip_lines(frame.render(120, 40))
     assert any("[EMULATOR]" in line for line in lines)
     assert any("blaster" in line for line in lines)
-    assert frame.handle_key("alt-y") == "panel"
+    assert frame.handle_key("tab") == "panel"
     assert frame.active_panel == "tensor"
     assert not any("blaster" in line for line in _strip_lines(frame.render(120, 40)))
+    assert frame.handle_key("alt-t") == "panel"
+    assert frame.drawer_focus is False
+    assert frame.handle_key("alt-m") is None
+    assert frame.handle_key("alt-y") is None
     assert frame.handle_key("ctrl-f") is None
     assert frame.handle_key("ctrl-t") is None
 
@@ -190,7 +196,8 @@ def test_the_tab_strip_names_the_active_panel() -> None:
     frame.add_panel(DrawerPanel("emulator", "EMULATOR", lambda width, height: ["  blaster"]))
     frame.push_compute(_sample(_device("gpu0", utilisation=42)))
     assert any("[TENSOR] | EMULATOR" in line for line in _strip_lines(frame.render(120, 40)))
-    frame.handle_key("alt-y")
+    frame.handle_key("alt-t")
+    frame.handle_key("tab")
     assert any("TENSOR | [EMULATOR]" in line for line in _strip_lines(frame.render(120, 40)))
 
 
@@ -224,9 +231,10 @@ def test_the_cycle_chords_wrap_and_have_aliases() -> None:
     frame = _frame()
     frame.add_panel(DrawerPanel("emulator", "EMULATOR", lambda width, height: ["  blaster"]))
     frame.push_compute(_sample(_device("gpu0", utilisation=42)))
-    assert frame.handle_key("alt-y") == "panel"
+    assert frame.handle_key("alt-t") == "panel"
+    assert frame.handle_key("tab") == "panel"
     assert frame.active_panel == "emulator"
-    assert frame.handle_key("alt-y") == "panel"
+    assert frame.handle_key("tab") == "panel"
     assert frame.active_panel == "tensor"  # wraps past the last tab
 
 
@@ -243,9 +251,10 @@ def test_the_number_chords_jump_to_a_tab_and_ignore_the_ones_past_the_end() -> N
 
 
 def test_a_tab_chord_never_reaches_the_prompt() -> None:
-    """Active drawer tab hotkey (`alt+y`) is consumed, never typed into the prompt."""
+    """`alt+t` focus and focused `Tab` cycling are consumed, never typed into the prompt."""
     frame = ChatFrame()
-    assert frame.handle_key("alt-y") == "panel"
+    assert frame.handle_key("alt-t") == "panel"
+    assert frame.handle_key("tab") == "panel"
     assert frame.prompt == ""
 
 
@@ -267,22 +276,24 @@ def test_every_tab_exists_before_any_panel_has_a_sample() -> None:
     assert any("no compute reading yet" in line for line in lines)
 
 
-def test_alt_y_walks_every_dashboard_and_comes_back_to_the_main_one() -> None:
+def test_tab_walks_every_dashboard_and_comes_back_to_the_main_one() -> None:
     frame = _frame()
     frame.add_panel(DrawerPanel("emulator", "EMULATOR", lambda width, height: ["  blaster"]))
     frame.select_panel("tensor")
+    assert frame.handle_key("alt-t") == "panel"
     seen = []
     for _ in range(2):
-        assert frame.handle_key("alt-y") == "panel"
+        assert frame.handle_key("tab") == "panel"
         seen.append(frame.active_panel)
     assert seen == ["emulator", "tensor"]
 
 
-def test_a_tab_chord_opens_a_closed_drawer() -> None:
+def test_a_focus_chord_opens_a_closed_drawer() -> None:
     frame = _frame()
     frame.drawer.visible = False
-    assert frame.handle_key("alt-y") == "panel"
+    assert frame.handle_key("alt-t") == "panel"
     assert frame.drawer.visible is True
+    assert frame.drawer_focus is True
     assert frame.active_panel == "tensor"
 
 
@@ -329,8 +340,10 @@ def test_the_drawer_names_its_chords_on_its_own_bottom_row() -> None:
     assert "alt←/→" not in _strip(rows[1])
     bottom = _strip(rows[-1])
     assert "ctrl+d drawer" in bottom
+    assert "alt+t focus" in bottom
     assert "alt←/→ width" in bottom
-    assert "alt+y tab" in bottom
+    assert "alt+m" not in bottom
+    assert "alt+y" not in bottom
     assert "alt+s" not in bottom
     assert "alt+/-" not in bottom
     assert "alt+p" not in bottom
@@ -343,9 +356,8 @@ def test_the_drawer_names_its_chords_on_its_own_bottom_row() -> None:
     [
         (14, "ctrl+d drawer"),
         (24, "ctrl+d drawer"),
-        (30, "ctrl+d drawer · alt←/→ width"),
-        (45, "ctrl+d drawer · alt←/→ width · alt+y tab"),
-        (60, "ctrl+d drawer · alt←/→ width · alt+y tab · alt+m menu"),
+        (30, "ctrl+d drawer · alt+t focus"),
+        (45, "ctrl+d drawer · alt+t focus · alt←/→ width"),
     ],
 )
 def test_the_chord_row_sheds_items_before_it_overflows(width: int, expected: str) -> None:

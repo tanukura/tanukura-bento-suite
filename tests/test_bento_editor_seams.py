@@ -142,23 +142,36 @@ def test_an_empty_paste_without_a_screenshot_stays_paxes(monkeypatch: pytest.Mon
 
 
 def test_a_panel_chord_selects_that_tab_and_remembers_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`alt+y` cycles tabs (`TENSOR` <-> `EMULATOR`) and writes the choice back."""
+    """`alt+t` focuses the drawer, `Tab` cycles tabs (`TENSOR` <-> `EMULATOR`) and writes the choice back."""
     saved: list[str] = []
     monkeypatch.setattr(bento_editor_module, "save_active_panel", saved.append)
     editor = _editor(ChatFrame(compute=ComputePanel()))
     editor.bento.add_panel(DrawerPanel("emulator", "EMULATOR", lambda width, height: ["  blaster"]))
     editor.bento.push_compute(ComputeSample(devices=(ComputeDevice("gpu0", sm_pct=42),)))
     editor.bento.select_panel("tensor")
-    editor.feed("alt-y", "")
-    assert editor.bento.active_panel == "emulator"
-    assert saved == ["emulator"]
-    assert editor.fed == []  # a chord never reaches pax as text
-    editor.feed("alt-y", "")
+    # While unfocused (chat mode), Tab passes through to pax instead of cycling drawer tabs
+    editor.feed("tab", "")
     assert editor.bento.active_panel == "tensor"
-    assert saved == ["emulator", "tensor"]
+    assert editor.fed == [("tab", "")]
+    editor.fed.clear()
+    # alt+t focuses the drawer; Tab now cycles top tabs without reaching pax
+    editor.feed("alt-t", "")
+    assert editor.bento.drawer_focus is True
+    editor.feed("tab", "")
+    assert editor.bento.active_panel == "emulator"
+    assert saved[-1] == "emulator"
+    assert editor.fed == []
+    editor.feed("tab", "")
+    assert editor.bento.active_panel == "tensor"
+    assert saved[-1] == "tensor"
+    # alt+t toggles focus back to chat; removed chords pass through untouched
+    editor.feed("alt-t", "")
+    assert editor.bento.drawer_focus is False
+    editor.feed("alt-m", "")
+    editor.feed("alt-y", "")
     editor.feed("ctrl-f", "")
     editor.feed("ctrl-t", "")
-    assert editor.fed == [("ctrl-f", ""), ("ctrl-t", "")]  # removed chords pass through untouched
+    assert editor.fed == [("alt-m", ""), ("alt-y", ""), ("ctrl-f", ""), ("ctrl-t", "")]
 
 
 def test_the_width_chords_resize_the_drawer(monkeypatch: pytest.MonkeyPatch) -> None:

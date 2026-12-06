@@ -219,10 +219,12 @@ def test_the_wave_shows_in_the_side_channels() -> None:
 
 # --- chords ------------------------------------------------------------------------------
 
-def test_alt_y_cycles_the_drawer_and_ctrl_y_stays_with_pax() -> None:
-    """`alt-y`, not `ctrl-y`: pax owns ctrl-y as redo, so it must stay a text chord."""
-    assert "alt-y" in drawer_panels.PANEL_CYCLE_KEYS
-    assert "alt-y" not in {c for c, _ in drawer_panels.PANEL_CHORDS}
+def test_tab_cycles_the_drawer_and_ctrl_y_stays_with_pax() -> None:
+    """`alt-t` focuses drawer and `tab` cycles tabs; `ctrl-y`, `alt-y`, and `alt-m` stay unbound."""
+    assert "alt-t" in drawer_panels.DRAWER_FOCUS_KEYS
+    assert "tab" in drawer_panels.PANEL_CYCLE_KEYS
+    assert "alt-y" not in drawer_panels.PANEL_CYCLE_KEYS
+    assert "alt-m" not in drawer_panels.DRAWER_FOCUS_KEYS
     assert "ctrl-y" not in {c for c, _ in drawer_panels.PANEL_CHORDS}
     assert "ctrl-y" not in drawer_panels.PANEL_CYCLE_KEYS
     assert drawer_panels.DRAWER_PANELS[0] == "tensor"  # the drawer opens on the cluster

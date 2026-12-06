@@ -49,6 +49,7 @@ from tanukura_bento.code_puppy.banner_takeover import SUBTITLE, WORDMARK
 from tanukura_bento.code_puppy.drawer_panels import (
     DRAWER_FOCUS_KEYS,
     DRAWER_PANELS,
+    FAVORITE_TOGGLE_KEYS,
     LEGEND_TOGGLE_KEYS,
     PANEL_CHORDS,
     PANEL_CYCLE_BACK_KEYS,
@@ -134,7 +135,7 @@ class ChatFrame:
     emulator: EmulatorPanel | None = None
     tui_config: TuiConfigPanel | None = None
     drawer_focus: bool = False
-    """True when `alt+m` has routed keyboard navigation onto the drawer's MENU or EMULATOR."""
+    """True when `alt+t` has routed keyboard navigation onto the drawer."""
     footer_hint: str = "enter send · ctrl+c cancel · wheel scroll · pgup/pgdn drawer"
     notice: str = ""
     """A transient hint that outranks the drawer's in the status row, such as a waiting screenshot."""
@@ -252,18 +253,15 @@ class ChatFrame:
             self.tui_config.focused = self.drawer_focus and self.active_panel == "tui_config"
 
     def set_drawer_focus(self, focused: bool) -> bool:
-        """Route keyboard navigation into the active drawer panel (`TTS`, `ROM GENIE`, or `EMULATOR`), or back to chat."""
+        """Route keyboard navigation between Code Puppy chat and the active drawer tab."""
         self.drawer_focus = bool(focused)
         if self.drawer_focus:
             self.drawer.visible = True
-            if self.active_panel == "tensor" and "tts" in self.available_panels():
-                self.active_panel = "tts"
-                self.drawer_scroll = 0
         self._sync_focus_flags()
         return self.drawer_focus
 
     def toggle_drawer_focus(self) -> bool:
-        """Toggle interactive keyboard focus on the drawer (`alt+m`)."""
+        """Toggle interactive keyboard focus between chat and the drawer (`alt+t`)."""
         return self.set_drawer_focus(not self.drawer_focus)
 
     def handle_drawer_focus_key(self, key: str, data: str = "") -> bool:
@@ -320,7 +318,7 @@ class ChatFrame:
         return chosen
 
     def panel_key(self, key: str) -> bool:
-        """Apply a drawer panel chord (`alt+y` cycles tabs, `alt+m` toggles MENU/EMULATOR focus).
+        """Apply a drawer chord (`alt+t` toggles chat/drawer focus, `Tab` cycles top tabs while focused).
 
         Consumed chords never fall through to pax as prompt text and open the drawer so the
         effect is immediately visible.
@@ -336,6 +334,18 @@ class ChatFrame:
             self.drawer.visible = True
             play_sfx("select" if shown else "back")
             return True
+        if key in FAVORITE_TOGGLE_KEYS:
+            if self.active_panel == "rom_genie" and self.rom_genie is not None:
+                res = self.rom_genie.handle_key(key)
+                self.drawer.visible = True
+                play_drawer_result_sfx(res)
+                return True
+            if self.active_panel == "tts" and self.tts is not None and self.tts.focus_zone == "cheats":
+                res = self.tts.handle_key(key)
+                self.drawer.visible = True
+                play_drawer_result_sfx(res)
+                return True
+            return False
         handled = False
         for chord, panel_id in PANEL_CHORDS:
             if key == chord:
@@ -343,10 +353,10 @@ class ChatFrame:
                 handled = True
                 break
         if not handled:
-            if key in PANEL_CYCLE_KEYS:
+            if self.drawer_focus and key in PANEL_CYCLE_KEYS:
                 self.cycle_panel(1)
                 handled = True
-            elif key in PANEL_CYCLE_BACK_KEYS:
+            elif self.drawer_focus and key in PANEL_CYCLE_BACK_KEYS:
                 self.cycle_panel(-1)
                 handled = True
             elif key in PANEL_JUMP_KEYS:
@@ -551,18 +561,22 @@ class ChatFrame:
         """The drawer's own chord list on its bottom row: hotkeys in cream, actions in red."""
         if self.drawer_focus:
             items: list[tuple[str, str]] = [
-                ("esc", "chat"),
+                (key_label(DRAWER_FOCUS_KEYS[0]), "chat"),
+                (key_label(PANEL_CYCLE_KEYS[0]), "tabs"),
+                ("shift+tab", "bento"),
                 ("↑/↓", "move"),
                 ("enter", "select"),
-                (key_label(PANEL_CYCLE_KEYS[0]), "tab"),
             ]
+            if self.active_panel == "rom_genie":
+                items.append((key_label(FAVORITE_TOGGLE_KEYS[0]), "fav"))
         else:
             items = [
                 ("ctrl+d", "drawer"),
+                (key_label(DRAWER_FOCUS_KEYS[0]), "focus"),
                 ("alt←/→", "width"),
-                (key_label(PANEL_CYCLE_KEYS[0]), "tab"),
-                (key_label(DRAWER_FOCUS_KEYS[0]), "menu"),
             ]
+            if self.active_panel == "rom_genie":
+                items.append((key_label(FAVORITE_TOGGLE_KEYS[0]), "fav"))
             if self.active_panel == "tensor" and is_tensor_legend_enabled():
                 items.append((key_label(LEGEND_TOGGLE_KEYS[0]), "show/hide legend"))
         sep = f"{default_role_sgr('muted')} · {ANSI_RESET}"

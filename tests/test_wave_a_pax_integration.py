@@ -168,7 +168,7 @@ def test_wa02_dual_installer_v1_cleanup_mcp_store_and_project_approval(
     )
     assert inst["ok"] is True
     rep = inst["installed_harnesses"][0]
-    assert rep["mechanism"] == "native-pax-plugin + abi-worker"
+    assert rep["mechanism"] == "native-pax-plugin + control-plane-mcp + abi-worker"
     assert rep["uc_synced"] == 0
     assert not (plugin_dir / "register_callbacks.py").exists()
     assert not (uc_bento / "chroma_canon.py").exists()
@@ -179,7 +179,8 @@ def test_wa02_dual_installer_v1_cleanup_mcp_store_and_project_approval(
     assert "class TanukuraPlugin(TanukuraBentoPlugin):" in init_text
 
     mcp_after = json.loads((cp_home / "mcp.json").read_text(encoding="utf-8"))
-    assert "tanukura-bento" not in mcp_after["servers"]
+    assert "tanukura-bento" in mcp_after["servers"]
+    assert "--control-plane-only" in mcp_after["servers"]["tanukura-bento"]["args"]
     assert "other" in mcp_after["servers"]
 
     audit = inspect_harness_installations(user_home=tmp_path, puppy_home=cp_home)

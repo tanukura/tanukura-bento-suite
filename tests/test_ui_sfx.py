@@ -95,9 +95,12 @@ def test_drawer_menu_and_cartridge_actions_trigger_expected_sfx(
     emu = EmulatorPanel(library=lib)
     frame = chat_tui.ChatFrame(compute=ComputePanel(console_deck=deck), emulator=emu)
 
-    # Focus drawer menu (`alt+m`)
-    assert frame.panel_key("alt-m") is True
+    # Focus drawer (`alt+t`) and Tab from TENSOR -> TTS
+    assert frame.panel_key("alt-t") is True
     assert heard[-1] == "select"
+    assert frame.panel_key("tab") is True
+    assert frame.active_panel == "tts"
+    assert heard[-1] == "nav"
 
     # Open CARTRIDGES -> select SAMURAI-KATANA -> triggers 16-bit cartridge insert!
     assert frame.handle_drawer_focus_key("enter") is True
@@ -119,11 +122,13 @@ def test_drawer_menu_and_cartridge_actions_trigger_expected_sfx(
     assert frame.handle_drawer_focus_key("enter") is True
     assert heard[-1] == "eject"
 
-    # Switch to ROM GENIE then EMULATOR tab -> cycle saved cartridge / edit workflow -> blast -> Esc unfocus
-    assert frame.panel_key("alt-y") is True
+    # Switch to ROM GENIE then EMULATOR tab via Tab -> edit workflow -> Esc unfocus
+    assert frame.panel_key("tab") is True
     assert frame.active_panel == "rom_genie"
     assert heard[-1] == "nav"
-    assert frame.panel_key("alt-y") is True
+    assert frame.panel_key("alt-f") is True
+    assert heard[-1] == "select"
+    assert frame.panel_key("tab") is True
     assert frame.active_panel == "emulator"
     assert heard[-1] == "nav"
     assert frame.handle_drawer_focus_key("right") is True
