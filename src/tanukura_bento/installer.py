@@ -282,7 +282,8 @@ def main() -> int:
 
     from tanukura_bento.mcp_server import run_stdio_mcp_server
 
-    return run_stdio_mcp_server()
+    cp_only = "--control-plane-only" in sys.argv[1:]
+    return run_stdio_mcp_server(control_plane_only=cp_only)
 
 
 if __name__ == "__main__":
@@ -687,6 +688,31 @@ def _upsert_codex_toml(path: Path, py_exe: str, entry_py: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _upsert_code_puppy_mcp_json(puppy_home: Path, py_exe: str, entry_py: str) -> Path:
+    """Upsert `tanukura-bento` (--control-plane-only) into `~/.code_puppy/mcp.json` without touching sibling servers."""
+    mcp_path = puppy_home / "mcp.json"
+    doc = load_json_or_jsonc_file(mcp_path)
+    servers = doc.get("servers")
+    if not isinstance(servers, dict):
+        servers = {}
+        doc["servers"] = servers
+    servers[MCP_SERVER_KEY] = {
+        "description": (
+            "Tanukura Bento Control Plane MCP: grouped tool manifest, canonical workflows, "
+            "Rust repo-map, redacted key-keep OAuth status, Podman /sandbox, and cartridge loadout control"
+        ),
+        "type": "stdio",
+        "command": py_exe,
+        "args": [entry_py, "--control-plane-only"],
+        "env": {
+            "PYTHONUTF8": "1",
+            "PYTHONIOENCODING": "utf-8",
+        },
+    }
+    _atomic_write_text(mcp_path, json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
+    return mcp_path
+
+
 def install_into_harnesses(
     targets: Sequence[str] | None = None,
     *,
@@ -746,15 +772,16 @@ def install_into_harnesses(
                 target_version=target_version,
             )
             cp_mode = str(cp_res.get("target_version", "1.0"))
+            cp_mcp_file = _upsert_code_puppy_mcp_json(hp.root_dir, py_exe, entry_py)
             cp_cfg_file = (
                 Path(cp_res["plugin_dir"]) / "__init__.py"
                 if cp_mode == "1.0"
                 else Path(cp_res["plugin_dir"]) / "register_callbacks.py"
             )
             mechanism = (
-                "native-pax-plugin + abi-worker"
+                "native-pax-plugin + control-plane-mcp + abi-worker"
                 if cp_mode == "1.0"
-                else "native-plugin + abi-worker + uc-bento"
+                else "native-plugin + control-plane-mcp + abi-worker + uc-bento"
             )
             installed_reports.append(
                 {
@@ -763,7 +790,7 @@ def install_into_harnesses(
                     "mechanism": mechanism,
                     "target_version": cp_mode,
                     "config_file": str(cp_cfg_file),
-                    "extra_files": [cp_res["config_path"]],
+                    "extra_files": [cp_res["config_path"], str(cp_mcp_file)],
                     "uc_synced": cp_res.get("uc_sync", {}).get("installed_count", 0),
                 }
             )

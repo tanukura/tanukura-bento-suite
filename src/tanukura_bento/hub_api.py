@@ -337,6 +337,25 @@ def mount_hub_routes(
             raise HTTPException(status_code=400, detail=res.get("error", "Invalid OAuth provider"))
         return res
 
+    # --- Canonical Grouped Tool Manifest (`tanukura.manifest/v1`, read-only) ---
+    @app.get("/api/hub/manifest")
+    def hub_tool_manifest(group: str = "", subgroup: str = "", q: str = "") -> dict[str, Any]:
+        from tanukura_bento.code_puppy.tool_manifest import export_tool_manifest
+
+        res = export_tool_manifest(group=group, subgroup=subgroup, query=q)
+        if not res.get("ok"):
+            raise HTTPException(status_code=404, detail=res.get("error", "Unknown manifest group"))
+        return res
+
+    @app.get("/api/hub/manifest/{group}")
+    def hub_tool_manifest_group(group: str, subgroup: str = "", q: str = "") -> dict[str, Any]:
+        from tanukura_bento.code_puppy.tool_manifest import export_tool_manifest
+
+        res = export_tool_manifest(group=group, subgroup=subgroup, query=q)
+        if not res.get("ok"):
+            raise HTTPException(status_code=404, detail=res.get("error", "Unknown manifest group"))
+        return res
+
     @app.post("/api/hub/nodes/doctor", dependencies=[Depends(require_bento_token)])
     def hub_nodes_doctor(payload: NodeDoctorPayload) -> dict[str, Any]:
         return run_cluster_doctor(

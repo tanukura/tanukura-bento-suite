@@ -61,6 +61,7 @@ def format_help_overview() -> str:
         "  /t workflows [--json]      List canonical Tanukura tool-chaining workflows",
         "  /t workflow <id> [--json]  Inspect exact steps, entrypoints & rollback rules for a workflow",
         "  /t next <intent|id:step:outcome> [--resolve-code] [--json]  Route next tool & live code coordinates",
+        "  /t manifest [group|search <q>] [--json]  Grouped Tanukura tool manifest for instant skimming",
         "  /t map <repo> [query <q>|callers <sym>|audit] [--json]  Native Rust Python repo-map & AST audit",
         "  /t sandbox [doctor|build|cleanup|stop|run ...]  Standalone rootless Podman Linux /sandbox (graceful SIGTERM)",
         "  /t oauth [providers|login|status|refresh|logout]  OAuth 2.0 Device Flow (RFC 8628) & Loopback PKCE via key-keep",
@@ -359,6 +360,11 @@ def handle_tanukura_command(
         from tanukura_bento.code_puppy.workflows import handle_workflows_subcommand
 
         return handle_workflows_subcommand(sub, rest)
+
+    if sub == "manifest":
+        from tanukura_bento.code_puppy.tool_manifest import handle_manifest_subcommand
+
+        return handle_manifest_subcommand(rest)
 
     if sub == "map":
         from tanukura_bento.code_puppy.repo_map import handle_map_subcommand

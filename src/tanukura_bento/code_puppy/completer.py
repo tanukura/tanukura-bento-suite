@@ -47,6 +47,7 @@ _TOP_LEVEL_ITEMS: tuple[tuple[str, str], ...] = (
     ("workflows", "狸 List canonical Tanukura tool-chaining workflows (--json)"),
     ("workflow", "狸 Inspect steps, entrypoints & rollback rules for a workflow ID"),
     ("next", "狸 Recommend next tool/step for an intent or workflow:step:outcome"),
+    ("manifest", "狸 Grouped Tanukura tool manifest by function (skim, group, or search)"),
     ("map", "狸 Fast native Rust Python repo-map, symbol query, callers & AST audit"),
     ("sandbox", "狸 Standalone rootless Podman Linux /sandbox (durable leases & graceful shutdown)"),
     ("oauth", "狸 OAuth 2.0 Device Flow (RFC 8628) & Loopback PKCE into key-keep OS vault"),
@@ -265,6 +266,24 @@ class TanukuraCompleter(_BaseCompleter):
                             act,
                             start_position=start_pos,
                             display=act,
+                            display_meta=desc,
+                        )
+                return
+
+            if subcmd_low == "manifest":
+                from tanukura_bento.code_puppy.tool_manifest import TOOL_GROUPS
+
+                opts = [
+                    ("skim", "Ultra-compact agent-skimmable overview of all Tanukura tools"),
+                    ("search", "Search tools across all groups by capability or keyword"),
+                    *[(g.id, g.title) for g in TOOL_GROUPS],
+                ]
+                for opt, desc in opts:
+                    if opt.startswith(partial_low):
+                        yield Completion(
+                            opt,
+                            start_position=start_pos,
+                            display=opt,
                             display_meta=desc,
                         )
                 return

@@ -139,10 +139,11 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
     "name": LOADOUT_META_TOOL_NAME,
     "title": "Tanukura · Bento Control Plane",
     "description": (
-        "[Tanukura · Bento Control Plane] Inspect/switch active Bento cartridges & presets, "
+        "[Tanukura · Bento Control Plane] Skim the grouped Tanukura tool manifest (`manifest`), "
         "route canonical tool-chaining workflows (`workflows`, `workflow_next`), query the native Rust "
         "Python repo-map (`repo_map`), inspect redacted `key-keep` OAuth 2.0 connections "
-        "(`oauth_providers`, `oauth_status`), and check `/sandbox` readiness (`sandbox_doctor`)."
+        "(`oauth_providers`, `oauth_status`), run or inspect durable Podman `/sandbox` "
+        "(`sandbox_doctor`, `sandbox_run`), and inspect/switch active Bento cartridges & presets."
     ),
     "annotations": {
         "title": "Tanukura · Bento Control Plane",
@@ -158,6 +159,7 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                 "type": "string",
                 "enum": [
                     "status",
+                    "manifest",
                     "list_presets",
                     "apply_preset",
                     "enable",
@@ -169,21 +171,23 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                     "oauth_providers",
                     "oauth_status",
                     "sandbox_doctor",
+                    "sandbox_run",
                 ],
                 "description": (
-                    "Operation to perform on the shared Tanukura Bento loadout, workflow registry, "
-                    "Rust repo map, redacted key-keep OAuth status, or standalone Podman /sandbox."
+                    "Operation to perform on the shared Tanukura Bento loadout, grouped tool manifest, "
+                    "workflow registry, Rust repo map, redacted key-keep OAuth status, or Podman /sandbox."
                 ),
                 "default": "status",
             },
             "target": {
                 "type": "string",
                 "description": (
-                    "Preset ID/name for `apply_preset` (e.g. `visual`, `minimal`, `full`, or custom preset), "
-                    "cartridge ID/alias for `enable`/`disable` (e.g. `chroma-canon`, `layout-lens`, `audio`, `folio`, `mesh`, `cipher`, `vm`), "
-                    "optional workflow ID for `workflows`, intent / `workflow:step:outcome` query for `workflow_next`, "
-                    "`<repo>` / `<repo>:<query>` / `<repo>:callers:<sym>` / `<repo>:audit` for `repo_map`, "
-                    "or optional provider ID for `oauth_status`."
+                    "`skim`, `<group>`, `<subgroup>`, or `search:<keywords>` for `manifest`; "
+                    "preset ID/name for `apply_preset` (`visual`, `minimal`, `full`); "
+                    "cartridge ID/alias for `enable`/`disable`; "
+                    "optional workflow ID for `workflows`; intent / `workflow:step:outcome` for `workflow_next`; "
+                    "`<repo>` / `<repo>:<query>` / `<repo>:callers:<sym>` / `<repo>:audit` for `repo_map`; "
+                    "optional provider ID for `oauth_status`; or shell command string for `sandbox_run`."
                 ),
             },
         },
@@ -194,8 +198,14 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
 class BentoMCPDispatcher:
     """Stateful JSON-RPC 2.0 MCP protocol dispatcher backed by live Tanukura · Bento loadout config."""
 
-    def __init__(self, *, puppy_home: Path | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        puppy_home: Path | None = None,
+        control_plane_only: bool = False,
+    ) -> None:
         self._puppy_home = puppy_home
+        self._control_plane_only = bool(control_plane_only)
         self._all_tools_cache: dict[str, RegisteredCartridgeTool] | None = None
         self._lock = threading.Lock()
         self._log_level = "info"
@@ -224,6 +234,8 @@ class BentoMCPDispatcher:
     def list_mcp_tools(self) -> list[dict[str, Any]]:
         """Build the MCP `tools/list` array (always-on control tool + enabled cartridges' tools)."""
         tools_list: list[dict[str, Any]] = [_LOADOUT_META_TOOL_SCHEMA]
+        if self._control_plane_only:
+            return tools_list
         for reg in self.active_tools_map().values():
             annotations = _infer_tool_annotations(reg.name, reg.cartridge_id)
             tools_list.append(
@@ -327,6 +339,27 @@ class BentoMCPDispatcher:
 
             return get_oauth_status(target)
 
+        if action == "manifest":
+            from tanukura_bento.code_puppy.tool_manifest import (
+                TOOL_GROUP_BY_ID,
+                TOOL_GROUPS,
+                export_tool_manifest,
+                format_manifest_skim,
+            )
+
+            low = target.lower()
+            if not low or low == "skim":
+                doc = export_tool_manifest()
+                return {**doc, "skim": format_manifest_skim()}
+            if low.startswith("search:"):
+                return export_tool_manifest(query=target.split(":", 1)[1].strip())
+            if low in TOOL_GROUP_BY_ID:
+                return export_tool_manifest(group=low)
+            all_subs = {s for g in TOOL_GROUPS for s in g.subgroups}
+            if low in all_subs:
+                return export_tool_manifest(subgroup=low)
+            return export_tool_manifest(query=target)
+
         if action == "sandbox_doctor":
             import io
 
@@ -346,6 +379,28 @@ class BentoMCPDispatcher:
             except ValueError:
                 parsed = {"output": raw}
             return {"ok": True, "sandbox": parsed}
+
+        if action == "sandbox_run":
+            import io
+
+            if not target:
+                return {"ok": False, "error": "Missing `target` Linux shell command for `sandbox_run`."}
+            sbx_src = Path(__file__).resolve().parents[3] / "tanukura-tools" / "tanukura-sandbox" / "src"
+            if sbx_src.is_dir() and str(sbx_src) not in sys.path:
+                sys.path.insert(0, str(sbx_src))
+            try:
+                from tanukura_sandbox.cli import main as sandbox_main
+            except ImportError as exc:
+                return {"ok": False, "error": f"tanukura-sandbox unavailable: {exc}"}
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = sandbox_main(["run", "--json", "--", "bash", "-lc", target])
+            raw = buf.getvalue().strip()
+            try:
+                parsed = json.loads(raw) if raw else {}
+            except ValueError:
+                parsed = {"output": raw}
+            return {"ok": rc == 0, "returncode": rc, "sandbox": parsed}
 
         # Default: `status`
         cfg = load_config(self._puppy_home)
@@ -523,6 +578,18 @@ class BentoMCPDispatcher:
     def list_mcp_resources(self) -> list[dict[str, Any]]:
         resources: list[dict[str, Any]] = [
             {
+                "uri": "bento://manifest",
+                "name": "Tanukura Grouped Tool Manifest (tanukura.manifest/v1)",
+                "mimeType": "application/json",
+                "description": "High-level grouped index of every Tanukura tool, cartridge & platform service with sub-groups, triggers, and safety tiers.",
+            },
+            {
+                "uri": "bento://manifest/skim",
+                "name": "Tanukura Tool Manifest — Compact Agent Skim View",
+                "mimeType": "text/plain",
+                "description": "Ultra-low-token grouped cheat sheet of every Tanukura tool for rapid agent skimming.",
+            },
+            {
                 "uri": "bento://loadout/status",
                 "name": "Tanukura Bento Active Loadout & Token Budget",
                 "mimeType": "application/json",
@@ -568,6 +635,13 @@ class BentoMCPDispatcher:
         """Advertise RFC 6570 URI templates (`resources/templates/list` — MCP 2024-11-05+)."""
         return [
             {
+                "uriTemplate": "bento://manifest/{group}",
+                "name": "Tanukura Tool Manifest by Functional Group",
+                "title": "Tanukura Manifest Group",
+                "description": "Filtered manifest for one high-level functional group (visual_and_3d, security_and_identity, web_and_networking, compute_and_sandboxing, media_and_documents, code_and_governance).",
+                "mimeType": "application/json",
+            },
+            {
                 "uriTemplate": "bento://workflows/{workflow_id}",
                 "name": "Canonical Tanukura Workflow Playbook",
                 "title": "Tanukura Workflow Playbook",
@@ -606,7 +680,11 @@ class BentoMCPDispatcher:
 
         if ref_type == "ref/resource":
             uri_tpl = str(ref.get("uri") or "")
-            if arg_name == "workflow_id" or "bento://workflows/" in uri_tpl:
+            if arg_name == "group" or "bento://manifest/" in uri_tpl:
+                from tanukura_bento.code_puppy.tool_manifest import TOOL_GROUPS
+
+                candidates = [g.id for g in TOOL_GROUPS]
+            elif arg_name == "workflow_id" or "bento://workflows/" in uri_tpl:
                 from tanukura_bento.code_puppy.workflows import WORKFLOW_REGISTRY
 
                 candidates = [wf.id for wf in WORKFLOW_REGISTRY]
@@ -643,6 +721,46 @@ class BentoMCPDispatcher:
         self._log_level = norm
 
     def read_mcp_resource(self, uri: str) -> dict[str, Any]:
+        if uri == "bento://manifest":
+            from tanukura_bento.code_puppy.tool_manifest import export_tool_manifest
+
+            return {
+                "contents": [
+                    {
+                        "uri": uri,
+                        "mimeType": "application/json",
+                        "text": json.dumps(export_tool_manifest(), indent=2, ensure_ascii=False),
+                    }
+                ]
+            }
+        if uri == "bento://manifest/skim":
+            from tanukura_bento.code_puppy.tool_manifest import format_manifest_skim
+
+            return {
+                "contents": [
+                    {
+                        "uri": uri,
+                        "mimeType": "text/plain",
+                        "text": format_manifest_skim(),
+                    }
+                ]
+            }
+        if uri.startswith("bento://manifest/"):
+            from tanukura_bento.code_puppy.tool_manifest import export_tool_manifest
+
+            grp = uri.split("bento://manifest/", 1)[1].strip("/")
+            doc = export_tool_manifest(group=grp)
+            if not doc.get("ok"):
+                raise KeyError(str(doc.get("error") or f"Unknown manifest group {grp!r}"))
+            return {
+                "contents": [
+                    {
+                        "uri": uri,
+                        "mimeType": "application/json",
+                        "text": json.dumps(doc, indent=2, ensure_ascii=False),
+                    }
+                ]
+            }
         if uri == "bento://loadout/status":
             status_obj = self._execute_loadout_meta_tool({"action": "status"})
             return {
@@ -798,12 +916,15 @@ class BentoMCPDispatcher:
                             },
                             "instructions": (
                                 "狸 Tanukura · Bento Platform MCP server (MCP 2025-06-18 / 2025-03-26). "
-                                "Active domain tools follow your Bento TUI loadout (`bento tui`). "
-                                "Call `tanukura_bento_loadout` to: "
+                                "START HERE when unsure which tool to use: read `bento://manifest/skim` or call "
+                                "`tanukura_bento_loadout(action='manifest', target='skim')` for the grouped map of every "
+                                "Tanukura tool (visual_and_3d, security_and_identity, web_and_networking, compute_and_sandboxing, "
+                                "media_and_documents, code_and_governance). "
+                                "Use `tanukura_bento_loadout` to: "
                                 "(1) route multi-tool tasks (`action='workflow_next'`, `action='workflows'`), "
                                 "(2) query the native Rust Python AST repo-map (`action='repo_map'`, target='<repo>:<query>' or '<repo>:callers:<sym>' or '<repo>:audit'), "
                                 "(3) inspect redacted `key-keep` OAuth 2.0 connections (`action='oauth_providers'` / `action='oauth_status'`), "
-                                "(4) check durable Podman `/sandbox` readiness (`action='sandbox_doctor'`), or "
+                                "(4) inspect or run commands in durable Podman `/sandbox` (`action='sandbox_doctor'` / `action='sandbox_run'`), or "
                                 "(5) enable/disable cartridges and switch presets (`action='apply_preset'` / `'enable'` / `'disable'`). "
                                 "Never request raw passwords or secrets — guide humans to `/t oauth login`."
                             ),
@@ -892,6 +1013,7 @@ def run_stdio_mcp_server(
     stdin: IO[str] | None = None,
     stdout: IO[str] | None = None,
     watch_interval_sec: float = 1.0,
+    control_plane_only: bool = False,
 ) -> int:
     """Run the `tanukura-bento` MCP server over Stdio with live loadout file-watch notifications."""
     in_stream = stdin if stdin is not None else sys.stdin
@@ -917,7 +1039,7 @@ def run_stdio_mcp_server(
             with contextlib.suppress(Exception):
                 out_stream.reconfigure(encoding="utf-8", newline="\n", line_buffering=True)  # type: ignore[union-attr]
 
-    dispatcher = BentoMCPDispatcher(puppy_home=puppy_home)
+    dispatcher = BentoMCPDispatcher(puppy_home=puppy_home, control_plane_only=control_plane_only)
     write_lock = threading.Lock()
     stop_event = threading.Event()
     initialized = threading.Event()
@@ -1123,10 +1245,15 @@ def run_stdio_mcp_server(
     return 0
 
 
-def mount_mcp_http_routes(app: FastAPI, *, puppy_home: Path | None = None) -> APIRouter:
+def mount_mcp_http_routes(
+    app: FastAPI,
+    *,
+    puppy_home: Path | None = None,
+    control_plane_only: bool = False,
+) -> APIRouter:
     """Mount MCP `2025-06-18` / `2025-03-26` Streamable HTTP routes (`/mcp`) onto a FastAPI app."""
     router = APIRouter(tags=["mcp"])
-    dispatcher = BentoMCPDispatcher(puppy_home=puppy_home)
+    dispatcher = BentoMCPDispatcher(puppy_home=puppy_home, control_plane_only=control_plane_only)
     sessions_lock = threading.Lock()
     active_sessions: dict[str, str] = {}
 
@@ -1281,6 +1408,7 @@ def create_standalone_mcp_http_app(
     puppy_home: Path | None = None,
     host: str = "127.0.0.1",
     port: int | None = None,
+    control_plane_only: bool = False,
 ) -> FastAPI:
     """Create a hardened FastAPI server hosting Streamable HTTP MCP at `/mcp`."""
     app = FastAPI(title="Tanukura · Bento MCP Server", version=BENTO_VERSION)
@@ -1307,5 +1435,5 @@ def create_standalone_mcp_http_app(
             return JSONResponse({"detail": "untrusted Host header"}, status_code=403)
         return await call_next(request)
 
-    mount_mcp_http_routes(app, puppy_home=puppy_home)
+    mount_mcp_http_routes(app, puppy_home=puppy_home, control_plane_only=control_plane_only)
     return app

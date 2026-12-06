@@ -90,7 +90,8 @@ register_wave_d_commands(app)
 
 def mcp_stdio_entrypoint() -> None:
     """Direct console_scripts entrypoint for `tanukura-mcp`."""
-    raise SystemExit(run_stdio_mcp_server())
+    cp_only = "--control-plane-only" in sys.argv[1:]
+    raise SystemExit(run_stdio_mcp_server(control_plane_only=cp_only))
 
 
 _APP_BROWSER_CANDIDATES = (
@@ -256,6 +257,11 @@ def mcp_command(
         "--watch-interval",
         help="Seconds between TUI loadout file checks for live `tools/list_changed` notifications.",
     ),
+    control_plane_only: bool = typer.Option(
+        False,
+        "--control-plane-only",
+        help="Expose only `tanukura_bento_loadout` + resources/templates/prompts (avoids duplicating native Code Puppy cartridge tools).",
+    ),
 ) -> None:
     """Run the dynamic `tanukura-bento` MCP server (exposes only cartridges enabled in `bento tui`)."""
     mode = transport.strip().lower()
@@ -266,7 +272,7 @@ def mcp_command(
         )
         uvicorn.run(create_standalone_mcp_http_app(host=host, port=port), host=host, port=port, log_level="warning")
         return
-    raise SystemExit(run_stdio_mcp_server(watch_interval_sec=watch_interval))
+    raise SystemExit(run_stdio_mcp_server(watch_interval_sec=watch_interval, control_plane_only=control_plane_only))
 
 
 @app.command("install")
