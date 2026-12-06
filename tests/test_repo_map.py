@@ -166,3 +166,32 @@ def test_cli_completer_http_and_mcp_preserve_tool_budget(tmp_path: Path, monkeyp
     )
     assert mcp_q["isError"] is False
     assert json.loads(mcp_q["content"][0]["text"])["matches"][0]["qualname"] == "recommend_next_step"
+
+
+def test_production_first_ranking_no_tests_and_cross_repo_all_search(tmp_path: Path, monkeypatch: object) -> None:
+    """`--no-tests` filters tests, production code outranks tests, and `all` searches across TANUKURA repos."""
+    monkeypatch.setenv("TANUKURA_BENTO_HOME", str(tmp_path / "bento_home"))  # type: ignore[attr-defined]
+    repo = _make_sample_repo(tmp_path)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_engine.py").write_text(
+        'def test_compute_hash_behavior() -> None:\n    """Test compute_hash."""\n    pass\n',
+        encoding="utf-8",
+    )
+
+    q_default = map_query(str(repo), "compute_hash", limit=5)
+    assert q_default["matches"][0]["file"] == "src/mini/engine.py"
+
+    q_prod = map_query(str(repo), "compute_hash", limit=5, no_tests=True)
+    assert all(not m["file"].startswith("tests/") for m in q_prod["matches"])
+
+    # Cross-repo workspace search (`all`) locates symbols across sibling TANUKURA repos
+    q_all = map_query("all", "DiskVolume", limit=8, no_tests=True)
+    assert q_all["repo"] == "all"
+    assert q_all["repos_scanned"] >= 5
+    assert any(m.get("repo") == "tanukura-tui" and m.get("qualname") == "DiskVolume" for m in q_all["matches"])
+
+    ov_all = map_overview("all", no_tests=True)
+    assert ov_all["repo"] == "all"
+    assert ov_all["repos_scanned"] >= 5
+    assert ov_all["symbols_total"] > 1000
+

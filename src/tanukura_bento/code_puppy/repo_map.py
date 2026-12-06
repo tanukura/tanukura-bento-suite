@@ -15,6 +15,7 @@ Exposed via:
 from __future__ import annotations
 
 import ast
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -258,15 +259,82 @@ def _py_fallback_index(repo_root: Path) -> list[dict[str, Any]]:
     return entries
 
 
+_WORKSPACE_ALL_TOKENS = frozenset({"all", "*", "workspace"})
+
+
+def list_workspace_repos() -> list[str]:
+    """Return core TANUKURA workspace Python repos (excluding external F:\\REPOS checkouts)."""
+    root = _tanukura_workspace_root()
+    names: list[str] = []
+    for child in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        if child.is_dir() and not child.name.startswith((".", "_")):
+            if child.name == "tanukura-tools":
+                continue
+            if (child / "pyproject.toml").is_file() or (child / "src").is_dir():
+                names.append(child.name)
+    tools_dir = root / "tanukura-tools"
+    if tools_dir.is_dir():
+        for child in sorted(tools_dir.iterdir(), key=lambda p: p.name.lower()):
+            if child.is_dir() and not child.name.startswith((".", "_")):
+                if (child / "pyproject.toml").is_file() or (child / "src").is_dir():
+                    if child.name not in names:
+                        names.append(child.name)
+    return names
+
+
 def map_overview(
     repo_or_path: str,
     *,
     max_modules: int = 80,
+    no_tests: bool = False,
     use_cache: bool = True,
 ) -> dict[str, Any]:
-    """Return Tier-1 repo overview (hub modules, module list, exports, symbols)."""
+    """Return Tier-1 repo overview (or cross-repo workspace summary when `repo_or_path == 'all'`)."""
+    if (repo_or_path or "").strip().lower() in _WORKSPACE_ALL_TOKENS:
+        t0 = time.perf_counter()
+        repos = list_workspace_repos()
+        summaries: list[dict[str, Any]] = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(repos)))) as pool:
+            futs = {
+                pool.submit(map_overview, r, max_modules=5, no_tests=no_tests, use_cache=use_cache): r
+                for r in repos
+            }
+            for fut, r in futs.items():
+                try:
+                    ov = fut.result()
+                except Exception:
+                    continue
+                top_hub = (ov.get("hub_modules") or [None])[0]
+                summaries.append(
+                    {
+                        "repo": r,
+                        "engine": ov.get("engine", ""),
+                        "files_total": ov.get("files_total", 0),
+                        "symbols_total": ov.get("symbols_total", 0),
+                        "elapsed_ms": ov.get("elapsed_ms", 0.0),
+                        "top_hub": top_hub["module"] if isinstance(top_hub, dict) else "",
+                    }
+                )
+        summaries.sort(key=lambda x: (-int(x["symbols_total"]), x["repo"]))
+        return {
+            "schema": REPO_MAP_SCHEMA_VERSION,
+            "engine": summaries[0]["engine"] if summaries else "tanukura-map-rust",
+            "repo": "all",
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "repos_scanned": len(summaries),
+            "files_total": sum(int(s["files_total"]) for s in summaries),
+            "files_parsed": 0,
+            "files_cached": 0,
+            "symbols_total": sum(int(s["symbols_total"]) for s in summaries),
+            "repos": summaries,
+            "hub_modules": [],
+            "modules": [],
+        }
+
     repo_path = resolve_map_target(repo_or_path)
     args = ["overview", str(repo_path), "--max-modules", str(max_modules), "--json"]
+    if no_tests:
+        args.append("--no-tests")
     if use_cache:
         args.extend(["--cache", str(repo_cache_path(repo_path))])
     rust_out = _run_rust_binary(args)
@@ -308,11 +376,56 @@ def map_query(
     query: str,
     *,
     limit: int = 12,
+    no_tests: bool = False,
     use_cache: bool = True,
 ) -> dict[str, Any]:
-    """Return Tier-2 focused zoom for a symbol, dotted entrypoint, or natural-language query."""
+    """Return Tier-2 focused zoom for a symbol, dotted entrypoint, or natural-language query.
+
+    Pass `repo_or_path="all"` to search across every TANUKURA workspace repository in parallel.
+    """
+    if (repo_or_path or "").strip().lower() in _WORKSPACE_ALL_TOKENS:
+        t0 = time.perf_counter()
+        repos = list_workspace_repos()
+        merged: list[dict[str, Any]] = []
+        files_total = 0
+        files_parsed = 0
+        files_cached = 0
+        engine = "tanukura-map-rust"
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(repos)))) as pool:
+            futs = {
+                pool.submit(map_query, r, query, limit=limit, no_tests=no_tests, use_cache=use_cache): r
+                for r in repos
+            }
+            for fut, r in futs.items():
+                try:
+                    res = fut.result()
+                except Exception:
+                    continue
+                engine = str(res.get("engine") or engine)
+                files_total += int(res.get("files_total", 0))
+                files_parsed += int(res.get("files_parsed", 0))
+                files_cached += int(res.get("files_cached", 0))
+                for m in res.get("matches") or []:
+                    merged.append({"repo": r, **m})
+        merged.sort(key=lambda m: (-float(m.get("score", 0.0)), str(m.get("repo", "")), str(m.get("file", ""))))
+        return {
+            "schema": REPO_MAP_SCHEMA_VERSION,
+            "engine": engine,
+            "repo": "all",
+            "repos_scanned": len(repos),
+            "query": query,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "files_total": files_total,
+            "files_parsed": files_parsed,
+            "files_cached": files_cached,
+            "total_matches": len(merged),
+            "matches": merged[:limit],
+        }
+
     repo_path = resolve_map_target(repo_or_path)
     args = ["query", str(repo_path), query, "--limit", str(limit), "--json"]
+    if no_tests:
+        args.append("--no-tests")
     if use_cache:
         args.extend(["--cache", str(repo_cache_path(repo_path))])
     rust_out = _run_rust_binary(args)
@@ -365,11 +478,50 @@ def map_callers(
     target: str,
     *,
     limit: int = 25,
+    no_tests: bool = False,
     use_cache: bool = True,
 ) -> dict[str, Any]:
-    """Return reverse importers and code references for a module or symbol."""
+    """Return reverse importers and code references for a module or symbol (supports `all`)."""
+    if (repo_or_path or "").strip().lower() in _WORKSPACE_ALL_TOKENS:
+        t0 = time.perf_counter()
+        repos = list_workspace_repos()
+        imp_hits: list[dict[str, Any]] = []
+        ref_hits: list[dict[str, Any]] = []
+        engine = "tanukura-map-rust"
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(repos)))) as pool:
+            futs = {
+                pool.submit(map_callers, r, target, limit=limit, no_tests=no_tests, use_cache=use_cache): r
+                for r in repos
+            }
+            for fut, r in futs.items():
+                try:
+                    res = fut.result()
+                except Exception:
+                    continue
+                engine = str(res.get("engine") or engine)
+                for h in res.get("import_hits") or []:
+                    imp_hits.append({"repo": r, **h})
+                for h in res.get("reference_hits") or []:
+                    ref_hits.append({"repo": r, **h})
+        imp_hits.sort(key=lambda x: (str(x.get("repo", "")), str(x.get("file", "")), int(x.get("line", 0))))
+        ref_hits.sort(key=lambda x: (str(x.get("repo", "")), str(x.get("file", "")), int(x.get("line", 0))))
+        return {
+            "schema": REPO_MAP_SCHEMA_VERSION,
+            "engine": engine,
+            "repo": "all",
+            "repos_scanned": len(repos),
+            "target": target,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "import_hits_total": len(imp_hits),
+            "reference_hits_total": len(ref_hits),
+            "import_hits": imp_hits[:limit],
+            "reference_hits": ref_hits[:limit],
+        }
+
     repo_path = resolve_map_target(repo_or_path)
     args = ["callers", str(repo_path), target, "--limit", str(limit), "--json"]
+    if no_tests:
+        args.append("--no-tests")
     if use_cache:
         args.extend(["--cache", str(repo_cache_path(repo_path))])
     rust_out = _run_rust_binary(args)
@@ -450,6 +602,21 @@ def resolve_entrypoint_coordinates(entrypoint: str) -> dict[str, Any] | None:
 
 
 def _format_overview_text(data: dict[str, Any]) -> str:
+    if data.get("repo") == "all" and isinstance(data.get("repos"), list):
+        lines = [
+            (
+                f"狸 Tanukura Workspace Repo Map [{data['engine']}] · {data['repos_scanned']} repos · "
+                f"{data['files_total']} files · {data['symbols_total']} symbols · {data['elapsed_ms']} ms"
+            ),
+            "",
+        ]
+        for r in data["repos"]:
+            hub = f"  hub: {r['top_hub']}" if r.get("top_hub") else ""
+            lines.append(
+                f"  {r['repo']:<24} {r['files_total']:>4} files · {r['symbols_total']:>5} sym · "
+                f"{r['elapsed_ms']:>6} ms{hub}"
+            )
+        return "\n".join(lines)
     lines = [
         (
             f"狸 Tanukura Repo Map [{data['engine']}] · {data['files_total']} files "
@@ -471,15 +638,17 @@ def _format_overview_text(data: dict[str, Any]) -> str:
 
 
 def _format_query_text(data: dict[str, Any]) -> str:
+    scope = f" · {data['repos_scanned']} repos" if data.get("repo") == "all" else ""
     lines = [
         (
-            f"狸 Repo Map Query `{data['query']}` [{data['engine']} · {data['elapsed_ms']} ms · "
+            f"狸 Repo Map Query `{data['query']}` [{data['engine']}{scope} · {data['elapsed_ms']} ms · "
             f"{data['total_matches']} matches]"
         )
     ]
     for m in data.get("matches") or []:
+        repo_prefix = f"{m['repo']}/" if m.get("repo") else ""
         lines.append(
-            f"  {m['file']}:L{m['line_start']}-L{m['line_end']}  [{m['kind']}]  {m['signature']}"
+            f"  {repo_prefix}{m['file']}:L{m['line_start']}-L{m['line_end']}  [{m['kind']}]  {m['signature']}"
         )
         if m.get("doc"):
             lines.append(f"      doc: {m['doc']}")
@@ -496,10 +665,12 @@ def _format_callers_text(data: dict[str, Any]) -> str:
         )
     ]
     for h in data.get("import_hits") or []:
+        repo_prefix = f"{h['repo']}/" if h.get("repo") else ""
         names = f" ({', '.join(h['import_names'])})" if h.get("import_names") else ""
-        lines.append(f"  IMPORT {h['file']}:L{h['line']} -> {h['import_module']}{names}")
+        lines.append(f"  IMPORT {repo_prefix}{h['file']}:L{h['line']} -> {h['import_module']}{names}")
     for r in (data.get("reference_hits") or [])[:15]:
-        lines.append(f"  REF    {r['file']}:L{r['line']}  {r['snippet']}")
+        repo_prefix = f"{r['repo']}/" if r.get("repo") else ""
+        lines.append(f"  REF    {repo_prefix}{r['file']}:L{r['line']}  {r['snippet']}")
     return "\n".join(lines)
 
 
@@ -519,16 +690,17 @@ def _format_audit_text(data: dict[str, Any]) -> str:
 
 
 def handle_map_subcommand(rest: Sequence[str]) -> str:
-    """Handle `/t map <repo> [query <q> | callers <sym> | audit] [--json]`."""
+    """Handle `/t map <repo|all> [query <q> | callers <sym> | audit] [--no-tests] [--json]`."""
     want_json = any(tok.lower() in ("--json", "-j") for tok in rest)
     include_tests = any(tok.lower() == "--include-tests" for tok in rest)
+    no_tests = any(tok.lower() in ("--no-tests", "--prod") for tok in rest)
     limit = 12
     positional: list[str] = []
     i = 0
     while i < len(rest):
         tok = rest[i]
         low = tok.lower()
-        if low in ("--json", "-j", "--include-tests"):
+        if low in ("--json", "-j", "--include-tests", "--no-tests", "--prod"):
             i += 1
             continue
         if low in ("--limit", "-n") and i + 1 < len(rest):
@@ -542,9 +714,9 @@ def handle_map_subcommand(rest: Sequence[str]) -> str:
         i += 1
 
     if not positional:
-        repos = list_known_repos()
+        repos = ["all", *list_known_repos()]
         usage = (
-            "Usage: /t map <repo|path> [query <q> | callers <sym> | audit] [--limit N] [--json]\n"
+            "Usage: /t map <repo|all|path> [query <q> | callers <sym> | audit] [--no-tests] [--limit N] [--json]\n"
             f"  Known repos: {', '.join(repos)}"
         )
         if want_json:
@@ -557,24 +729,24 @@ def handle_map_subcommand(rest: Sequence[str]) -> str:
 
     try:
         if action in ("overview", "status"):
-            data = map_overview(repo)
+            data = map_overview(repo, no_tests=no_tests)
             return json.dumps(data, indent=2, ensure_ascii=False) if want_json else _format_overview_text(data)
         if action in ("query", "q", "find"):
             if not tail:
-                return "Usage: /t map <repo> query <symbol-or-keywords> [--limit N] [--json]"
-            data = map_query(repo, " ".join(tail), limit=limit)
+                return "Usage: /t map <repo|all> query <symbol-or-keywords> [--no-tests] [--limit N] [--json]"
+            data = map_query(repo, " ".join(tail), limit=limit, no_tests=no_tests)
             return json.dumps(data, indent=2, ensure_ascii=False) if want_json else _format_query_text(data)
         if action in ("callers", "refs", "importers"):
             if not tail:
-                return "Usage: /t map <repo> callers <symbol-or-module> [--limit N] [--json]"
-            data = map_callers(repo, " ".join(tail), limit=limit)
+                return "Usage: /t map <repo|all> callers <symbol-or-module> [--no-tests] [--limit N] [--json]"
+            data = map_callers(repo, " ".join(tail), limit=limit, no_tests=no_tests)
             return json.dumps(data, indent=2, ensure_ascii=False) if want_json else _format_callers_text(data)
         if action == "audit":
             data = map_audit(repo, include_tests=include_tests)
             return json.dumps(data, indent=2, ensure_ascii=False) if want_json else _format_audit_text(data)
 
         # Shorthand: `/t map <repo> <query-terms...>` treats extra args as query
-        data = map_query(repo, " ".join(positional[1:]), limit=limit)
+        data = map_query(repo, " ".join(positional[1:]), limit=limit, no_tests=no_tests)
         return json.dumps(data, indent=2, ensure_ascii=False) if want_json else _format_query_text(data)
     except (FileNotFoundError, RuntimeError) as exc:
         if want_json:
@@ -587,6 +759,7 @@ __all__ = [
     "find_tanukura_map_binary",
     "handle_map_subcommand",
     "list_known_repos",
+    "list_workspace_repos",
     "map_audit",
     "map_callers",
     "map_overview",

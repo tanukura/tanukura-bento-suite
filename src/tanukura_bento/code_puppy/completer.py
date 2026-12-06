@@ -218,13 +218,18 @@ class TanukuraCompleter(_BaseCompleter):
             if subcmd_low == "map":
                 from tanukura_bento.code_puppy.repo_map import list_known_repos
 
-                for repo_name in list_known_repos():
+                for repo_name in ("all", *list_known_repos()):
                     if repo_name.lower().startswith(partial_low):
+                        meta = (
+                            "All TANUKURA workspace Python repos (parallel cross-repo search)"
+                            if repo_name == "all"
+                            else "Python repo (tanukura-map Rust indexer)"
+                        )
                         yield Completion(
                             repo_name,
                             start_position=start_pos,
                             display=repo_name,
-                            display_meta="Python repo (tanukura-map Rust indexer)",
+                            display_meta=meta,
                         )
                 return
             return

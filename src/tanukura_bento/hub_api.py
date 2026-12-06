@@ -280,20 +280,20 @@ def mount_hub_routes(
         }
 
     @app.get("/api/hub/map/{repo}/query")
-    def hub_map_query(repo: str, q: str = "", limit: int = 12) -> dict[str, Any]:
+    def hub_map_query(repo: str, q: str = "", limit: int = 12, no_tests: bool = False) -> dict[str, Any]:
         from tanukura_bento.code_puppy.repo_map import map_query
 
         try:
-            return map_query(repo, q, limit=max(1, min(50, limit)))
+            return map_query(repo, q, limit=max(1, min(50, limit)), no_tests=no_tests)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from None
 
     @app.get("/api/hub/map/{repo}/callers")
-    def hub_map_callers(repo: str, target: str = "", limit: int = 25) -> dict[str, Any]:
+    def hub_map_callers(repo: str, target: str = "", limit: int = 25, no_tests: bool = False) -> dict[str, Any]:
         from tanukura_bento.code_puppy.repo_map import map_callers
 
         try:
-            return map_callers(repo, target, limit=max(1, min(100, limit)))
+            return map_callers(repo, target, limit=max(1, min(100, limit)), no_tests=no_tests)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from None
 
@@ -307,11 +307,11 @@ def mount_hub_routes(
             raise HTTPException(status_code=404, detail=str(exc)) from None
 
     @app.get("/api/hub/map/{repo}")
-    def hub_map_overview(repo: str, max_modules: int = 80) -> dict[str, Any]:
+    def hub_map_overview(repo: str, max_modules: int = 80, no_tests: bool = False) -> dict[str, Any]:
         from tanukura_bento.code_puppy.repo_map import map_overview
 
         try:
-            return map_overview(repo, max_modules=max(1, min(300, max_modules)))
+            return map_overview(repo, max_modules=max(1, min(300, max_modules)), no_tests=no_tests)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from None
 
