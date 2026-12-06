@@ -88,6 +88,7 @@ def test_recommend_next_step_intent_routing() -> None:
         ("boot cartridge on 5060 ti keep gb10 cluster warm", "cartridge-boot-hybrid"),
         ("verify sha256 checksum with cipher crest", "artifact-integrity-audit"),
         ("audit svg and html wcag contrast with layout lens", "visual-asset-loop"),
+        ("connect to github with oauth device flow via key-keep", "agent-oauth-connect"),
     ]
     for query, expected_wf in cases:
         rec = recommend_next_step(query)

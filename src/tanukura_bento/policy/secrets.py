@@ -115,15 +115,18 @@ def resolve_key_keep_vault(
 
         key_keep_cls = KeyringVault
     except ImportError:
-        kk_src = Path(__file__).resolve().parents[4] / "key-keep" / "src"
-        if kk_src.is_dir() and str(kk_src) not in sys.path:
-            sys.path.insert(0, str(kk_src))
-            try:
-                from key_keep.store import KeyringVault
+        ws_root = Path(__file__).resolve().parents[4]
+        for kk_src in (ws_root / "tanukura-tools" / "key-keep" / "src", ws_root / "key-keep" / "src"):
+            if kk_src.is_dir():
+                if str(kk_src) not in sys.path:
+                    sys.path.insert(0, str(kk_src))
+                try:
+                    from key_keep.store import KeyringVault
 
-                key_keep_cls = KeyringVault
-            except ImportError:
-                key_keep_cls = None
+                    key_keep_cls = KeyringVault
+                    break
+                except ImportError:
+                    key_keep_cls = None
 
     if key_keep_cls is not None:
         has_crypto = importlib.util.find_spec("cryptography") is not None

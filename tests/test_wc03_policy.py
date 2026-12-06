@@ -49,7 +49,8 @@ from tanukura_spec.governance import PolicyDecision
 
 SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "tanukura_bento"
 REPO_ROOT = Path(__file__).resolve().parent.parent
-KEY_KEEP_SRC = REPO_ROOT.parent / "key-keep" / "src"
+_KK_TOOLS_SRC = REPO_ROOT.parent / "tanukura-tools" / "key-keep" / "src"
+KEY_KEEP_SRC = _KK_TOOLS_SRC if _KK_TOOLS_SRC.is_dir() else (REPO_ROOT.parent / "key-keep" / "src")
 
 runner = CliRunner()
 

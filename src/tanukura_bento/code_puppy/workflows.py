@@ -651,6 +651,93 @@ WORKFLOW_REGISTRY: tuple[WorkflowSpec, ...] = (
             ),
         ),
     ),
+    WorkflowSpec(
+        id="agent-oauth-connect",
+        title="Agentic OAuth 2.0 Device / PKCE Login via key-keep",
+        summary=(
+            "Connect an AI agent or tool to an external site/API using human-in-the-loop "
+            "OAuth 2.0 Device Flow (RFC 8628) or Loopback PKCE (RFC 7636) with direct OS vault storage."
+        ),
+        category="security",
+        triggers=(
+            "oauth",
+            "login",
+            "device flow",
+            "pkce",
+            "connect site",
+            "authenticate",
+            "key-keep oauth",
+            "refresh token",
+            "authorize api",
+        ),
+        preconditions=(
+            "Target site/provider supports OAuth 2.0 Device Flow (RFC 8628) or Loopback PKCE (RFC 7636).",
+            "Provider client_id is configured; least-privilege scopes are chosen.",
+        ),
+        invariants=("mcp_loadout_isolation",),
+        cli_examples=(
+            "key-keep oauth providers",
+            "key-keep oauth login github --client-id <id> --scopes read:user",
+            "key-keep oauth status github",
+        ),
+        steps=(
+            WorkflowStep(
+                step=1,
+                id="key_keep.check_oauth_status",
+                tool="tanukura-tools/key-keep",
+                entrypoint="key_keep.oauth.oauth_status  |  key-keep oauth status <provider>",
+                action="Inspect redacted OAuth metadata in OS vault without exposing plaintext tokens.",
+                inputs=("provider",),
+                outputs=("OAuthTokenStatus", "present", "expired"),
+                transitions={
+                    "ok": "key_keep.deliver_scoped_token",
+                    "missing": "key_keep.oauth_device_or_pkce_login",
+                    "expired": "key_keep.refresh_oauth_token",
+                },
+            ),
+            WorkflowStep(
+                step=2,
+                id="key_keep.oauth_device_or_pkce_login",
+                tool="tanukura-tools/key-keep",
+                entrypoint="key_keep.oauth.login_device_flow | key_keep.oauth.login_pkce_flow",
+                action=(
+                    "Display one-time user code + verification URL (RFC 8628) or open loopback PKCE "
+                    "browser consent (RFC 7636); store resulting token directly into KeyringVault."
+                ),
+                inputs=("provider", "client_id", "scopes"),
+                outputs=("OAuthTokenStatus", "key_name"),
+                transitions={
+                    "ok": "key_keep.deliver_scoped_token",
+                    "denied": "abort_user_denied",
+                },
+                requires_confirmation=True,
+                on_failure="Never fall back to scraping passwords or browser cookies; report OAuth error cleanly.",
+            ),
+            WorkflowStep(
+                step=3,
+                id="key_keep.refresh_oauth_token",
+                tool="tanukura-tools/key-keep",
+                entrypoint="key_keep.oauth.refresh_oauth_token  |  key-keep oauth refresh <provider>",
+                action="Exchange stored refresh_token silently and atomically update KeyringVault.",
+                inputs=("provider",),
+                outputs=("OAuthTokenStatus",),
+                transitions={
+                    "ok": "key_keep.deliver_scoped_token",
+                    "refresh_failed": "key_keep.oauth_device_or_pkce_login",
+                },
+            ),
+            WorkflowStep(
+                step=4,
+                id="key_keep.deliver_scoped_token",
+                tool="tanukura-tools/key-keep",
+                entrypoint="key_keep.oauth.get_valid_oauth_token | key_keep.transport.deliver_via_https",
+                action="Deliver live Bearer token to trusted tool or child process in RAM/tmpfs with zero prompt exposure.",
+                inputs=("provider", "target_endpoint"),
+                outputs=("DeliveryResult",),
+                transitions={"ok": "done"},
+            ),
+        ),
+    ),
 )
 
 WORKFLOW_BY_ID: dict[str, WorkflowSpec] = {wf.id: wf for wf in WORKFLOW_REGISTRY}

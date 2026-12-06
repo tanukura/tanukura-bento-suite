@@ -45,7 +45,7 @@ _PACKAGE_TO_REPO: dict[str, str] = {
     "stream_steward": "tanukura-tools/stream-steward",
     "web_weaver": "tanukura-tools/web-weaver",
     "vm_vanguard": "tanukura-tools/vm-vanguard",
-    "key_keep": "key-keep",
+    "key_keep": "tanukura-tools/key-keep",
     "hyperflare_recipes": "hyperflare-recipes",
 }
 
