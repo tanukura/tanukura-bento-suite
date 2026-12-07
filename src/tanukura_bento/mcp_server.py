@@ -137,16 +137,19 @@ def _protocol_error_obj(message: str, req_id: Any = None) -> dict[str, Any]:
 
 _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
     "name": LOADOUT_META_TOOL_NAME,
-    "title": "Tanukura · Bento Control Plane",
+    "title": "Tanukura · Bento & TTS Control Plane",
     "description": (
-        "[Tanukura · Bento Control Plane] Skim the grouped Tanukura tool manifest (`manifest`), "
-        "route canonical tool-chaining workflows (`workflows`, `workflow_next`), query the native Rust "
-        "Python repo-map (`repo_map`), inspect redacted `key-keep` OAuth 2.0 connections "
-        "(`oauth_providers`, `oauth_status`), run or inspect durable Podman `/sandbox` "
-        "(`sandbox_doctor`, `sandbox_run`), and inspect/switch active Bento cartridges & presets."
+        "[Tanukura · Bento & TTS Control Plane] Inspect live TTS Console Cartridges & ROM Genie Cheat Codes "
+        "(`tts_status`, `tts_list`, `comfyui_status`, `guidance` — e.g. COMFYUI, FORMA-FORGE, SAMURAI-KATANA, "
+        "DSF-V4.1-1017 x2), skim the grouped Tanukura tool manifest (`manifest`), route canonical workflows "
+        "(`workflows`, `workflow_next`), query the native Rust Python repo-map (`repo_map`), inspect redacted "
+        "`key-keep` OAuth 2.0 connections (`oauth_providers`, `oauth_status`), run or inspect durable Podman "
+        "`/sandbox` (`sandbox_doctor`, `sandbox_run`), and inspect/switch the 9 Bento MCP Tool Packs & presets "
+        "(`status`, `apply_preset`, `enable`, `disable`). Note: TTS Console Cartridges (like COMFYUI) are "
+        "SEPARATE from the 9 Bento MCP Tool Packs."
     ),
     "annotations": {
-        "title": "Tanukura · Bento Control Plane",
+        "title": "Tanukura · Bento & TTS Control Plane",
         "readOnlyHint": False,
         "destructiveHint": False,
         "idempotentHint": True,
@@ -159,6 +162,10 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                 "type": "string",
                 "enum": [
                     "status",
+                    "tts_status",
+                    "tts_list",
+                    "comfyui_status",
+                    "guidance",
                     "manifest",
                     "list_presets",
                     "apply_preset",
@@ -179,9 +186,12 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                     "api_list",
                 ],
                 "description": (
-                    "Operation to perform on the shared Tanukura Bento loadout, grouped tool manifest, "
-                    "workflow registry, Rust repo map, key-keep OAuth 2.0 (providers/status/discover/scopes), "
-                    "cross-tool synergy advisor, Podman /sandbox, or external API Atlas capability scanner."
+                    "Operation to perform: `status` (both Bento MCP Tool Packs AND live TTS Console Cartridges), "
+                    "`tts_status` (detailed live TTS Console Deck seated cart, power state, ROM Genie Cheat Code & "
+                    "ComfyUI probe), `tts_list` (all installed .cart.toml TTS Console Cartridges), `comfyui_status` "
+                    "(live ComfyUI worker/GUI status, active Cheat Code & comfy-cli status), `guidance` (canonical "
+                    "Tanukura cartridge taxonomy), or Bento Tool Pack loadout / manifest / workflows / repo_map / "
+                    "OAuth / synergy / sandbox / API Atlas operations."
                 ),
                 "default": "status",
             },
@@ -279,6 +289,33 @@ class BentoMCPDispatcher:
         action = str(arguments.get("action") or "status").strip().lower()
         target = str(arguments.get("target") or "").strip()
 
+        if action == "tts_status":
+            from tanukura_bento.code_puppy.guidance import get_tts_console_snapshot
+
+            return get_tts_console_snapshot(probe_live=True)
+
+        if action == "tts_list":
+            from tanukura_bento.code_puppy.guidance import get_tts_console_snapshot
+
+            snap = get_tts_console_snapshot(probe_live=False)
+            return {
+                "ok": True,
+                "schema": "tanukura.tts_cartridges/v1",
+                "seated_cartridge": snap.get("seated_cartridge"),
+                "cartridges": snap.get("installed_tts_cartridges", []),
+                "count": snap.get("installed_count", 0),
+            }
+
+        if action == "comfyui_status":
+            from tanukura_bento.code_puppy.comfyui_bridge import get_comfyui_status
+
+            return get_comfyui_status()
+
+        if action == "guidance":
+            from tanukura_bento.code_puppy.guidance import explain_cartridge_taxonomy
+
+            return explain_cartridge_taxonomy(puppy_home=self._puppy_home, probe_live=True)
+
         if action == "list_presets":
             return {
                 "ok": True,
@@ -298,8 +335,23 @@ class BentoMCPDispatcher:
         if action in ("enable", "disable"):
             cid = resolve_cartridge_id(target)
             if cid is None:
+                from tanukura_bento.code_puppy.guidance import is_tts_console_cartridge_query
+
                 valid = ", ".join(c.id for c in CARTRIDGES)
-                return {"ok": False, "error": f"Unknown cartridge {target!r}. Valid IDs: {valid}"}
+                tts_hit = is_tts_console_cartridge_query(target)
+                if tts_hit is not None:
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"`{target}` is a TTS Console Cartridge (compute/engine ROM seated in the [TTS] deck "
+                            f"& enhanced by ROM Genie), NOT one of the 9 Bento MCP Tool Packs toggled by "
+                            f"`enable`/`disable`. Use `action='tts_status'` or `action='comfyui_status'` to inspect "
+                            f"it, load capability `comfyui-studio` to generate on ComfyUI, or seat/boot it in the "
+                            f"[TTS] tab. Valid Bento Tool Pack IDs: {valid}"
+                        ),
+                        "matched_tts_cartridge": tts_hit,
+                    }
+                return {"ok": False, "error": f"Unknown Bento Tool Pack {target!r}. Valid IDs: {valid}"}
             enable_flag = action == "enable"
             set_cartridge_enabled(cid, enable_flag, puppy_home=self._puppy_home, reload_agent=False)
             summary = get_suite_token_summary(puppy_home=self._puppy_home)
@@ -500,11 +552,41 @@ class BentoMCPDispatcher:
             except AtlasError as exc:
                 return {"ok": False, "error": str(exc)}
 
-        # Default: `status`
+        # Default: `status` — returns BOTH Bento MCP Tool Packs AND live TTS Console Cartridges!
         cfg = load_config(self._puppy_home)
         summary = get_suite_token_summary(cfg, self._puppy_home)
+        tts_console: dict[str, Any] = {}
+        try:
+            from tanukura_bento.code_puppy.guidance import get_tts_console_snapshot
+
+            tts_snap = get_tts_console_snapshot(probe_live=True, probe_timeout=0.35)
+            tts_console = {
+                "seated_cartridge": tts_snap.get("seated_cartridge"),
+                "comfyui_live": tts_snap.get("comfyui_live"),
+                "installed_tts_cartridges": [
+                    {
+                        "cart_id": c["cart_id"],
+                        "name": c["name"],
+                        "application": c["application"],
+                        "seated": c["seated"],
+                        "active_cheat_code": c["active_cheat_code"],
+                        "active_cheat_name": c["active_cheat_name"],
+                        "cheat_count": c["cheat_count"],
+                        "api_base": c["api_base"],
+                    }
+                    for c in (tts_snap.get("installed_tts_cartridges") or [])
+                ],
+            }
+        except Exception:  # noqa: BLE001
+            tts_console = {}
         return {
             "ok": True,
+            "cartridge_terminology_note": (
+                "Tanukura has TWO cartridge layers: `tts_console` holds live TTS Console Cartridges "
+                "(compute/engine ROMs like COMFYUI, FORMA-FORGE, SAMURAI-KATANA + ROM Genie Cheat Codes); "
+                "`enabled_cartridges` holds the 9 static Bento MCP Tool Packs toggled for LLM token budgets."
+            ),
+            "tts_console": tts_console,
             "enabled_cartridges": cfg["enabled_cartridges"],
             "token_summary": summary,
             "presets": [

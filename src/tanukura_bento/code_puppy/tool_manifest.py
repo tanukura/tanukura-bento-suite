@@ -188,17 +188,40 @@ TOOL_MANIFEST_ENTRIES: tuple[ToolEntry, ...] = (
     ),
     ToolEntry(
         id="tanukura-easel",
-        name="Tanukura Easel",
+        name="TTS ComfyUI Cartridge & Studio",
         group="visual_and_3d",
         subgroup="generative_studio",
         kind="platform_service",
         repo_path="tanukura-easel",
-        summary="ComfyUI / generative studio dispatch bridge (:8188 / :8189 / :18190) paired with ROM Genie Cheat Codes.",
-        when_to_use="Run ComfyUI image/video generation workflows once model weights are provisioned.",
-        keywords=("comfyui", "easel", "flux", "diffusion", "checkpoint", "lora", "cheat code", "generative"),
+        summary=(
+            "TTS Console Cartridge for ComfyUI (:8188 GUI / :8189 CUDA Worker / :18190) paired with "
+            "278 ROM Genie Cheat Codes, subgraph API compilation, comfy-cli node bridge, and TUI Output Viewer."
+        ),
+        when_to_use=(
+            "Inspect the seated ComfyUI TTS Console Cartridge, compile & execute active ROM Genie Cheat Codes "
+            "(Anima, Z-Image-Turbo, Flux, video), or view generated images in the TUI Output Viewer."
+        ),
+        keywords=(
+            "comfyui",
+            "comfy",
+            "cart",
+            "tts",
+            "rom genie",
+            "easel",
+            "anima",
+            "z-image",
+            "flux",
+            "diffusion",
+            "checkpoint",
+            "lora",
+            "cheat code",
+            "generative",
+        ),
+        slash_command="/t comfy",
+        mcp_surface="comfyui_* (capability `comfyui-studio`) & tanukura_bento_loadout(action='tts_status'|'comfyui_status')",
         http_surface="http://127.0.0.1:8188 | :8189 | :18190",
         safety_tier="local_write",
-        workflows=("comfyui-easel-dispatch",),
+        workflows=("comfyui-generate", "comfyui-easel-dispatch"),
     ),
     # --- 2. security_and_identity ---
     ToolEntry(

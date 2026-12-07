@@ -474,22 +474,27 @@ def _build_skill_markdown(bento_root: Path) -> str:
     return f"""---
 name: tanukura-bento
 description: >-
-  Use when working with SVGs, raster images, WCAG/CSS/TUI layouts, audio/MIDI waveforms,
-  wire schemas, PDF/Office documents, 3D CAD/meshes, cryptographic envelopes, or isolated MicroVMs,
-  or when the user asks to inspect or switch Tanukura Bento cartridges and presets.
+  Use when working with TTS Console Cartridges (ComfyUI, Forma-Forge, Samurai-Katana, Spark TP2, ROM Genie Cheat Codes),
+  or with SVGs, raster images, WCAG/CSS/TUI layouts, audio/MIDI waveforms, wire schemas, PDF/Office documents,
+  3D CAD/meshes, cryptographic envelopes, isolated MicroVMs, or Tanukura Bento tool packs and presets.
 ---
 
-# 狸 Tanukura · Bento Suite
+# 狸 Tanukura · Bento & TTS Console Guide
 
-The `tanukura-bento` MCP server exposes standards-governed studio tools with **closed-loop visual feedback** (rendered PNG grids, spectrograms, contact sheets, and 4-view turntables).
+Tanukura has **two distinct cartridge layers** — do not confuse them:
 
-## Active Loadout & Token Control
+## 1. TTS Console Cartridges (`[TTS]` Deck + `ROM GENIE` + `[EMULATOR]`)
+Executable compute/application ROM recipes (`.cart.toml`) seated into the Tanukura Tensor System (`TTS`) console deck (e.g. **`COMFYUI`**, **`FORMA-FORGE`**, **`SAMURAI-KATANA`**, **`DSF-V4.1-1017 x2 (GB10)`**, **`EASEL-COMFYUI`**, plus custom blasted carts), each paired with a permanently seated **ROM Genie** (workflow/template Cheat Codes `XXXX-XXXX`, model manifests, and local HTTP/API endpoints):
+- Call `tanukura_bento_loadout(action="tts_status")` or `action="tts_list"` to inspect the live seated TTS Console Cartridge, power state, active ROM Genie Cheat Code, and available TTS carts.
+- Call `tanukura_bento_loadout(action="comfyui_status")` or load capability **`comfyui-studio`** (`comfyui_status`, `comfyui_active_workflow`, `comfyui_generate`, `comfyui_run_workflow`, `comfyui_list_outputs`, `comfyui_view_output`, `comfyui_install_nodes`) to generate on the ComfyUI cart and pop open the TUI Output Viewer.
+- Call `tanukura_bento_loadout(action="guidance")` for the full live Tanukura architecture & cartridge taxonomy.
 
-Only cartridges enabled in the user's Bento TUI (`uv run --directory "{bento_root}" bento tui`) are loaded into MCP `tools/list` to keep LLM token usage lean:
-- Call `tanukura_bento_loadout(action="status")` to check which cartridges and presets are currently active.
-- Call `tanukura_bento_loadout(action="apply_preset", target="visual" | "minimal" | "full")` or `action="enable" | "disable"` when the user asks to change tool loadouts.
+## 2. Bento MCP Tool Packs (`enabled_cartridges` Loadout)
+Only Bento tool packs enabled in the user's Bento TUI (`uv run --directory "{bento_root}" bento tui`) are loaded into MCP `tools/list` to keep LLM token usage lean:
+- Call `tanukura_bento_loadout(action="status")` to check BOTH live TTS Console Cartridges and active Bento tool packs/presets.
+- Call `tanukura_bento_loadout(action="apply_preset", target="visual" | "minimal" | "full")` or `action="enable" | "disable"` when the user asks to change Bento tool pack loadouts.
 
-## Available Cartridges
+### Available Bento MCP Tool Packs
 
 {cartridge_bullets}
 """
@@ -698,9 +703,11 @@ def _upsert_code_puppy_mcp_json(puppy_home: Path, py_exe: str, entry_py: str) ->
         doc["servers"] = servers
     servers[MCP_SERVER_KEY] = {
         "description": (
-            "Tanukura Bento Control Plane MCP: grouped tool manifest, canonical workflows, "
-            "Rust repo-map, redacted key-keep OAuth status, Podman /sandbox, and cartridge loadout control"
+            "Tanukura Bento & TTS Control Plane MCP: live TTS Console Cartridges & ROM Genie Cheat Codes "
+            "(COMFYUI, FORMA-FORGE, SAMURAI-KATANA, Spark TP2), grouped tool manifest, canonical workflows, "
+            "Rust repo-map, redacted key-keep OAuth status, Podman /sandbox, and Bento tool pack loadout control"
         ),
+        "defer_loading": False,
         "type": "stdio",
         "command": py_exe,
         "args": [entry_py, "--control-plane-only"],

@@ -299,3 +299,99 @@ def test_comfyui_toolset_workflow_and_slash_command_wiring() -> None:
     help_out = handle_tanukura_command(["comfy", "help"])
     assert "/t comfy gen" in help_out
     assert "/t comfy view" in help_out
+
+
+def test_tts_cartridge_guidance_always_on_capability_and_mcp_control_plane(tmp_path: Path, monkeypatch) -> None:
+    """Agents & MCP control plane distinguish TTS Console Cartridges from the 9 Bento MCP Tool Packs."""
+    from tanukura_tui.cartridge import CartridgeLibrary, builtin_easel_comfyui
+    from tanukura_tui.console_deck import ConsoleDeckState
+
+    from tanukura_bento.code_puppy.cartridge_runtime import persist_tts_deck_state, read_tts_deck_state
+    from tanukura_bento.code_puppy.guidance import (
+        build_tanukura_agent_guidance,
+        explain_cartridge_taxonomy,
+        get_tts_console_snapshot,
+    )
+    from tanukura_bento.code_puppy.pax_plugin import TanukuraBentoPlugin
+    from tanukura_bento.mcp_server import BentoMCPDispatcher
+
+    # Isolate state + cartridge library into tmp_path
+    lib = CartridgeLibrary(tmp_path / "tanukura" / "cartridges")
+    comfy = builtin_easel_comfyui()
+    lib.save(comfy)
+
+    monkeypatch.setattr("tanukura_bento.code_puppy.cartridge_runtime.get_puppy_runtime_state_dir", lambda: tmp_path)
+    monkeypatch.setattr("tanukura_bento.code_puppy.guidance.shared_cartridge_library", lambda: lib)
+    monkeypatch.setattr("tanukura_bento.code_puppy.guidance._live_inprocess_deck_state", lambda: {})
+    monkeypatch.setattr(
+        "tanukura_bento.code_puppy.guidance._probe_comfyui_ports",
+        lambda timeout=0.4: {
+            "online": True,
+            "worker_8189_online": True,
+            "gui_8188_online": True,
+            "active_endpoint": "http://127.0.0.1:8189",
+        },
+    )
+
+    deck = ConsoleDeckState(library=lib, on_state_change=persist_tts_deck_state)
+    deck.insert(comfy)
+    deck.boot()
+
+    persisted = read_tts_deck_state()
+    assert persisted["seated"] is True
+    assert persisted["cart_id"] == comfy.cart_id
+    assert persisted["power_state"] == "online"
+
+    # 1. Unified snapshot sees the seated TTS Console Cartridge & live ComfyUI worker
+    snap = get_tts_console_snapshot(probe_live=True)
+    assert snap["ok"] is True
+    assert snap["seated_cartridge"]["cart_id"] == comfy.cart_id
+    assert snap["seated_cartridge"]["power_state"] == "online"
+    assert snap["comfyui_live"]["online"] is True
+
+    # 2. Always-on dynamic guidance text distinguishes TTS Console Cartridges vs Bento Tool Packs
+    guide_txt = build_tanukura_agent_guidance(puppy_home=tmp_path, probe_live=True)
+    assert "TTS Console Cartridges" in guide_txt
+    assert "Bento Tool Packs" in guide_txt
+    assert comfy.cart_id in guide_txt
+    assert "comfyui-studio" in guide_txt
+
+    tax = explain_cartridge_taxonomy(puppy_home=tmp_path, probe_live=True)
+    assert tax["ok"] is True
+    assert tax["tts_console"]["seated_cartridge"]["cart_id"] == comfy.cart_id
+    assert len(tax["bento_tool_packs"]) == 9
+
+    # 3. Pax plugin registers always-on `tanukura-guidance` capability (defer_loading=False)
+    plugin = TanukuraBentoPlugin(host=None)
+    caps = plugin.get_capabilities()
+    guide_cap = next((c for c in caps if getattr(c, "id", None) == "tanukura-guidance"), None)
+    assert guide_cap is not None
+    assert getattr(guide_cap, "defer_loading", True) is False
+    instr_fn = guide_cap.get_instructions()
+    assert callable(instr_fn)
+    assert "TTS Console Cartridges" in instr_fn(None)
+
+    # 4. MCP Control Plane (`tanukura_bento_loadout`) exposes TTS carts in `status`, `tts_status`, `tts_list`, `guidance`
+    disp = BentoMCPDispatcher(puppy_home=tmp_path, control_plane_only=True)
+    st_res, _ = disp.call_mcp_tool("tanukura_bento_loadout", {"action": "status"})
+    st = st_res["structuredContent"]
+    assert st["ok"] is True
+    assert "cartridge_terminology_note" in st
+    assert st["tts_console"]["seated_cartridge"]["cart_id"] == comfy.cart_id
+
+    tts_res, _ = disp.call_mcp_tool("tanukura_bento_loadout", {"action": "tts_status"})
+    assert tts_res["structuredContent"]["seated_cartridge"]["cart_id"] == comfy.cart_id
+
+    list_res, _ = disp.call_mcp_tool("tanukura_bento_loadout", {"action": "tts_list"})
+    assert list_res["structuredContent"]["count"] >= 1
+
+    g_res, _ = disp.call_mcp_tool("tanukura_bento_loadout", {"action": "guidance"})
+    assert g_res["structuredContent"]["schema"] == "tanukura.guidance/v1"
+
+    # 5. Self-correcting error when an agent tries `enable target="comfyui"` instead of `tts_status`!
+    err_res, _ = disp.call_mcp_tool("tanukura_bento_loadout", {"action": "enable", "target": "comfyui"})
+    assert err_res["isError"] is True
+    err_msg = err_res["structuredContent"]["error"]
+    assert "TTS Console Cartridge" in err_msg
+    assert "tts_status" in err_msg
+

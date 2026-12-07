@@ -72,6 +72,7 @@ from tanukura_bento.code_puppy.cartridge_runtime import (
     boot_cartridge_async,
     discover_catalog_models_and_targets,
     hotswap_cheat_code_async,
+    persist_tts_deck_state,
     refresh_remote_host_models_async,
     shared_cartridge_library,
     shutdown_cartridge_async,
@@ -461,6 +462,7 @@ def current_frame() -> ChatFrame:
             on_resolve_models=resolve_and_link_cheat_models,
             on_start_download=_on_start_download_job,
             on_open_output_file=_open_output_file,
+            on_state_change=persist_tts_deck_state,
         )
         tts = TtsPanel(
             deck,

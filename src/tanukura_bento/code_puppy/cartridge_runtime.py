@@ -53,9 +53,11 @@ __all__ = [
     "cartridges_dir",
     "discover_catalog_models_and_targets",
     "hotswap_cheat_code_async",
+    "persist_tts_deck_state",
     "preboot_provision_role",
     "read_bridge_activity",
     "read_bridge_perf",
+    "read_tts_deck_state",
     "refresh_remote_host_models_async",
     "reset_bridge_perf",
     "resolve_effective_cheat_models",
@@ -64,6 +66,7 @@ __all__ = [
     "stage_active_cheat_code",
     "sync_bridge_repo",
     "sync_deck_activity",
+    "tts_deck_state_path",
     "verify_cheat_code_models",
 ]
 
@@ -149,6 +152,36 @@ def shared_cartridge_library() -> CartridgeLibrary:
 def active_cheat_manifest_path() -> Path:
     """`<code_puppy state>/tanukura/active_cheat_code.json` — machine-readable contract for agents & Sparks."""
     return get_puppy_runtime_state_dir() / "tanukura" / "active_cheat_code.json"
+
+
+def tts_deck_state_path() -> Path:
+    """`<code_puppy state>/tanukura/tts_deck_state.json` — live seated TTS Console Cartridge & power state."""
+    return get_puppy_runtime_state_dir() / "tanukura" / "tts_deck_state.json"
+
+
+def persist_tts_deck_state(deck: ConsoleDeckState) -> Path | None:
+    """Atomically persist the live TTS Console Deck state so agents & MCP servers see the seated cart."""
+    try:
+        snap = deck.deck_state_dict()
+        snap["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        snap["pid"] = os.getpid()
+        path = tts_deck_state_path()
+        atomic_write_text(path, json.dumps(snap, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        return path
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def read_tts_deck_state() -> dict[str, object]:
+    """Read the last persisted live TTS Console Deck state (empty dict if none recorded yet)."""
+    path = tts_deck_state_path()
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def discover_catalog_models_and_targets() -> tuple[list[str], list[str]]:

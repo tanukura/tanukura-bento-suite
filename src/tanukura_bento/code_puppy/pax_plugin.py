@@ -119,6 +119,7 @@ def _load_pax_runtime() -> dict[str, Any] | None:
     if not (_safe_module_available("pydantic_ai_pax") and _safe_module_available("pydantic_ai")):
         return None
     try:
+        from pydantic_ai import capabilities as pai_caps
         from pydantic_ai.capabilities import Hooks, Toolset
         from pydantic_ai.exceptions import SkipToolExecution
         from pydantic_ai.toolsets.function import FunctionToolset
@@ -137,6 +138,7 @@ def _load_pax_runtime() -> dict[str, Any] | None:
             "FunctionToolset": FunctionToolset,
             "Toolset": Toolset,
             "Hooks": Hooks,
+            "AbstractCapability": getattr(pai_caps, "AbstractCapability", None),
             "SkipToolExecution": SkipToolExecution,
         }
     except Exception:
@@ -258,6 +260,44 @@ class _StubToolset:
         self.id = id
         self.description = description
         self.defer_loading = defer_loading
+
+
+class _StubGuidanceCapability:
+    """Fallback always-on guidance capability when `pydantic_ai.capabilities.AbstractCapability` is absent."""
+
+    id: str = "tanukura-guidance"
+    description: str = "Always-on Tanukura architecture & live TTS Console Cartridge guidance"
+    defer_loading: bool = False
+
+    def __init__(self, instructions_fn: Callable[[Any], str]) -> None:
+        self._instructions_fn = instructions_fn
+
+    def get_instructions(self) -> Callable[[Any], str]:
+        return self._instructions_fn
+
+
+def _build_guidance_capability(abstract_cap_cls: Any | None) -> Any:
+    """Construct an always-on (`defer_loading=False`) capability injecting live TTS Cartridge guidance."""
+    from tanukura_bento.code_puppy.guidance import build_tanukura_agent_guidance
+
+    def _dynamic_instructions(_ctx: Any) -> str:
+        try:
+            return build_tanukura_agent_guidance(probe_live=True)
+        except Exception:  # noqa: BLE001
+            return ""
+
+    if abstract_cap_cls is None:
+        return _StubGuidanceCapability(_dynamic_instructions)
+
+    class _TanukuraGuidanceCapability(abstract_cap_cls):  # type: ignore[valid-type,misc]
+        id = "tanukura-guidance"
+        description = "Always-on Tanukura architecture & live TTS Console Cartridge guidance"
+        defer_loading = False
+
+        def get_instructions(self) -> Callable[[Any], str]:
+            return _dynamic_instructions
+
+    return _TanukuraGuidanceCapability()
 
 
 class _StubHooks:
@@ -1082,6 +1122,7 @@ def create_pax_plugin_class() -> type[Any]:
             ft_cls = rt_now["FunctionToolset"] if rt_now is not None else _StubFunctionToolset
             ts_cls = rt_now["Toolset"] if rt_now is not None else _StubToolset
             hooks_cls = rt_now["Hooks"] if rt_now is not None else _StubHooks
+            abstract_cap_cls = rt_now.get("AbstractCapability") if isinstance(rt_now, dict) else None
             skip_exc = rt_now["SkipToolExecution"] if rt_now is not None else _StubSkipToolExecution
 
             ensure_monorepo_paths()
@@ -1089,6 +1130,11 @@ def create_pax_plugin_class() -> type[Any]:
             enabled_map = cfg.get("enabled_cartridges", {})
 
             capabilities: list[Any] = []
+            # Always-on architecture & live TTS Console Cartridge guidance (defer_loading=False)
+            # so Code Puppy always distinguishes TTS Console Cartridges from Bento Tool Packs.
+            with contextlib.suppress(Exception):
+                capabilities.append(_build_guidance_capability(abstract_cap_cls))
+
             for spec in CARTRIDGES:
                 if not enabled_map.get(spec.id, spec.default_enabled):
                     continue
@@ -1119,7 +1165,11 @@ def create_pax_plugin_class() -> type[Any]:
                     comfy_cap = ts_cls(
                         comfy_ft,
                         id="comfyui-studio",
-                        description="ComfyUI Studio & ROM Genie: generate images/media, run subgraph workflows, manage comfy-cli nodes & open TUI Output Viewer",
+                        description=(
+                            "TTS ComfyUI Cartridge & ROM Genie Studio: inspect live ComfyUI cart, "
+                            "generate images/media, compile subgraph workflows, manage comfy-cli nodes "
+                            "& auto-open TUI Output Viewer"
+                        ),
                         defer_loading=True,
                     )
                     comfy_cap.tools = dict(getattr(comfy_ft, "tools", {}))
