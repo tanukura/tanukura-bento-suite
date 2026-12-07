@@ -1155,6 +1155,104 @@ class BentoMCPDispatcher:
             )
 
 
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            k32 = ctypes.windll.kernel32
+            h = k32.OpenProcess(0x00100000 | 0x0400, False, int(pid))  # SYNCHRONIZE | PROCESS_QUERY_INFORMATION
+            if not h:
+                return False
+            try:
+                code = ctypes.c_uint32(0)
+                if k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return int(code.value) == 259  # STILL_ACTIVE
+                return True
+            finally:
+                k32.CloseHandle(h)
+        except Exception:  # noqa: BLE001
+            return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _stdio_host_ancestor_pid() -> int | None:
+    """Walk past Windows uv venv trampolines (`python.exe`) to find the real host CLI/Code Puppy PID."""
+    if os.name != "nt":
+        return os.getppid() or None
+    try:
+        import ctypes
+
+        class _PE32(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", ctypes.c_uint32),
+                ("cntUsage", ctypes.c_uint32),
+                ("th32ProcessID", ctypes.c_uint32),
+                ("th32DefaultHeapID", ctypes.c_void_p),
+                ("th32ModuleID", ctypes.c_uint32),
+                ("cntThreads", ctypes.c_uint32),
+                ("th32ParentProcessID", ctypes.c_uint32),
+                ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", ctypes.c_uint32),
+                ("szExeFile", ctypes.c_wchar * 260),
+            ]
+
+        k32 = ctypes.windll.kernel32
+        snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)
+        if snap in (0, -1, ctypes.c_void_p(-1).value):
+            return os.getppid() or None
+        parents: dict[int, tuple[int, str]] = {}
+        try:
+            entry = _PE32()
+            entry.dwSize = ctypes.sizeof(_PE32)
+            if k32.Process32FirstW(snap, ctypes.byref(entry)):
+                while True:
+                    parents[int(entry.th32ProcessID)] = (int(entry.th32ParentProcessID), entry.szExeFile.lower())
+                    if not k32.Process32NextW(snap, ctypes.byref(entry)):
+                        break
+        finally:
+            k32.CloseHandle(snap)
+
+        cur = os.getpid()
+        for _ in range(4):
+            info = parents.get(cur)
+            if not info:
+                break
+            ppid, _ = info
+            if ppid <= 0:
+                break
+            pinfo = parents.get(ppid)
+            if not pinfo:
+                return ppid
+            if pinfo[1] in ("python.exe", "pythonw.exe"):
+                cur = ppid
+                continue
+            return ppid
+        return cur if cur != os.getpid() else (os.getppid() or None)
+    except Exception:  # noqa: BLE001
+        return os.getppid() or None
+
+
+def _start_stdio_parent_watchdog(stop_event: threading.Event, *, poll_s: float = 2.0) -> None:
+    """Exit cleanly if the hosting CLI/Code Puppy dies without closing stdin (prevents leaked python.exe)."""
+    watch_pid = _stdio_host_ancestor_pid()
+    if not watch_pid or watch_pid == os.getpid():
+        return
+
+    def _watch() -> None:
+        while not stop_event.wait(poll_s):
+            if not _pid_alive(watch_pid):
+                os._exit(0)
+
+    threading.Thread(target=_watch, name="bento-mcp-parent-watch", daemon=True).start()
+
+
 def run_stdio_mcp_server(
     *,
     puppy_home: Path | None = None,
@@ -1272,6 +1370,10 @@ def run_stdio_mcp_server(
     if watch_interval_sec > 0:
         watcher = threading.Thread(target=_config_watcher, name="bento-mcp-watcher", daemon=True)
         watcher.start()
+
+    # Exit automatically if the hosting CLI/Code Puppy process dies (even past uv venv trampolines on Windows).
+    if stdin is None and not os.environ.get("PYTEST_CURRENT_TEST"):
+        _start_stdio_parent_watchdog(stop_event)
 
     try:
         while True:
