@@ -46,6 +46,7 @@ import os
 import socket
 import subprocess
 import threading
+import traceback
 import urllib.request
 import weakref
 from collections.abc import Iterator
@@ -187,6 +188,8 @@ def _stop_local_tensor_services_if_last_client() -> bool:
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=6.0,
                 check=False,
                 creationflags=creationflags,
@@ -198,6 +201,8 @@ def _stop_local_tensor_services_if_last_client() -> bool:
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=6.0,
                     check=False,
                     creationflags=creationflags,
@@ -293,8 +298,43 @@ def _persist_tui_appearance(state: dict[str, Any]) -> None:
         pass
 
 
+_THREAD_HOOK_INSTALLED = False
+
+
+def _install_quiet_thread_excepthook() -> None:
+    """Redirect background-thread tracebacks to a log file while the full-screen TUI is active.
+
+    Prevents daemon threads (such as Python's internal `subprocess._readerthread`) from writing raw
+    red tracebacks directly to `sys.stderr` mid-ANSI-frame and corrupting Puppy's split screen.
+    """
+    global _THREAD_HOOK_INSTALLED  # noqa: PLW0603
+    if _THREAD_HOOK_INSTALLED or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    _THREAD_HOOK_INSTALLED = True
+    prev_hook = threading.excepthook
+
+    def _quiet_hook(args: threading.ExceptHookArgs) -> None:
+        if current_editor() is None:
+            prev_hook(args)
+            return
+        try:
+            from tanukura_bento.code_puppy.catalog import get_puppy_runtime_state_dir
+
+            log_path = get_puppy_runtime_state_dir() / "tanukura" / "tui_threads.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            tname = getattr(args.thread, "name", "unknown")
+            tb = "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
+            with log_path.open("a", encoding="utf-8", errors="replace") as fh:
+                fh.write(f"--- thread {tname} ---\n{tb}\n")
+        except Exception:  # noqa: BLE001
+            pass
+
+    threading.excepthook = _quiet_hook
+
+
 def current_frame() -> ChatFrame:
     """The frame every Bento editor shares, created on first use, wired to the real telemetry."""
+    _install_quiet_thread_excepthook()
     if _STATE["frame"] is None:
         saved_ratio = load_drawer_ratio()
         library = shared_cartridge_library()

@@ -393,7 +393,7 @@ def test_wa01_and_wa05_pax_plugin_commands_capabilities_hooks_and_reload(
         # Commands: /tanukura, /t, /狸 + completion + reload on preset change
         cmds = {c.name: c for c in plugin.get_commands()}
         assert set(cmds.keys()) == {"tanukura", "t", "狸"}
-        assert cmds["狸"].complete(["image", ""]) == ["inspect", "validate", "convert", "diff", "standards"]
+        assert cmds["狸"].complete(["image", ""]) == ["convert", "diff", "inspect", "standards", "validate"]
 
         # The screens are menus a streaming turn cannot observe, so pax opens them over it
         for name in ("tanukura", "t", "狸"):

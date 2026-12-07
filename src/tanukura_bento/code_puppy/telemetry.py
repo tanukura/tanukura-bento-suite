@@ -149,8 +149,11 @@ def _nvidia_smi() -> str:
         try:
             done = subprocess.run(
                 [executable, f"--query-gpu={','.join(fields)}", "--format=csv,noheader,nounits"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
                 check=False,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
