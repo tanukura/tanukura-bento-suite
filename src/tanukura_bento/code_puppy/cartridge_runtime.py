@@ -30,6 +30,7 @@ from tanukura_tui.cartridge import (
     CartridgeRole,
     CartridgeSpec,
     CheatCode,
+    CheatModelDep,
     HostModelAudit,
     builtin_dsf_v41_gb10,
     builtin_easel_comfyui,
@@ -57,6 +58,7 @@ __all__ = [
     "read_bridge_perf",
     "refresh_remote_host_models_async",
     "reset_bridge_perf",
+    "resolve_effective_cheat_models",
     "shared_cartridge_library",
     "shutdown_cartridge_async",
     "stage_active_cheat_code",
@@ -1075,7 +1077,8 @@ def verify_cheat_code_models(
     vault_roots: list[Path] | None = None,
 ) -> tuple[int, int, list[str]]:
     """Verify every model declared by a ROM Genie `CheatCode` exists in `<comfyui>/models` or local Model Vault."""
-    if cheat is None or not cheat.models:
+    deps = resolve_effective_cheat_models(cheat, comfyui_dir=comfyui_dir)
+    if cheat is None or not deps:
         return 0, 0, []
     root = comfyui_dir if comfyui_dir is not None else _easel_comfyui_dir()
     models_root = (root / "models") if root is not None else None
@@ -1092,7 +1095,7 @@ def verify_cheat_code_models(
 
     present = 0
     missing: list[str] = []
-    for dep in cheat.models:
+    for dep in deps:
         found = False
         if models_root is not None:
             cand = models_root / Path(dep.rel_path)
@@ -1104,7 +1107,7 @@ def verify_cheat_code_models(
             present += 1
         else:
             missing.append(dep.name)
-    return present, len(cheat.models), missing
+    return present, len(deps), missing
 
 
 def _spark_ssh_host(target_name: str) -> str:
@@ -1183,8 +1186,106 @@ def refresh_remote_host_models_async(hosts: tuple[str, ...] = ("spark-a", "spark
 _WEIGHT_EXTS: tuple[str, ...] = (".safetensors", ".ckpt", ".gguf", ".pt", ".pth", ".bin", ".onnx")
 _SKIP_WALK_DIRS: frozenset[str] = frozenset({".cache", ".git", "__pycache__", ".model-mapper-backups"})
 _VARIANT_NOISE_RE = re.compile(
-    r"^(?:v\d+(?:\.\d+)*|preview\d*|beta\d*|alpha\d*|rc\d*|fp\d+|bf\d+|int\d+|q\d(?:_[a-z0-9]+)?|e\d+m\d+(?:fn)?|pruned|convrot|scaled|comfyui|official)$"
+    r"^(?:v\d+(?:\.\d+)*|0\.\d+|preview\d*|beta\d*|alpha\d*|rc\d*|fp\d+|bf\d+|int\d+|q\d(?:_[a-z0-9]+)?|e\d+m\d+(?:fn)?|pruned|convrot|scaled|comfyui|official)$"
 )
+_TEMPLATE_DEPS_CACHE_LOCK = threading.Lock()
+_TEMPLATE_DEPS_CACHE: dict[tuple[str, str], tuple[CheatModelDep, ...]] = {}
+_TEMPLATE_JSON_INDEX_CACHE: dict[str, dict[str, Path]] = {}
+
+
+def _index_local_comfyui_template_jsons(comfyui_dir: Path | None) -> dict[str, Path]:
+    """Index `<comfyui>/venv/Lib/site-packages/comfyui_workflow_templates_*/templates/*.json` by stem."""
+    if comfyui_dir is None:
+        return {}
+    key = str(comfyui_dir.resolve()).lower()
+    with _TEMPLATE_DEPS_CACHE_LOCK:
+        cached = _TEMPLATE_JSON_INDEX_CACHE.get(key)
+    if cached is not None:
+        return cached
+    index: dict[str, Path] = {}
+    sp_candidates = [
+        comfyui_dir / "venv" / "Lib" / "site-packages",
+        comfyui_dir / ".venv" / "Lib" / "site-packages",
+    ]
+    for sp in sp_candidates:
+        if not sp.is_dir():
+            continue
+        for pkg in sorted(sp.glob("comfyui_workflow_templates_*")):
+            if "media" in pkg.name.lower():
+                continue
+            tdir = pkg / "templates"
+            if not tdir.is_dir():
+                continue
+            for jf in tdir.glob("*.json"):
+                stem = jf.stem.lower()
+                if stem not in index:
+                    index[stem] = jf
+    with _TEMPLATE_DEPS_CACHE_LOCK:
+        _TEMPLATE_JSON_INDEX_CACHE[key] = index
+    return index
+
+
+def _extract_models_from_template_obj(obj: object, out: list[CheatModelDep], seen: set[str]) -> None:
+    """Recursively extract ComfyUI `properties.models` entries (including `definitions.subgraphs`)."""
+    if isinstance(obj, dict):
+        props = obj.get("properties")
+        if isinstance(props, dict):
+            models = props.get("models")
+            if isinstance(models, list):
+                for m in models:
+                    if not isinstance(m, dict):
+                        continue
+                    name = str(m.get("name") or "").strip()
+                    if not name:
+                        continue
+                    k = name.lower()
+                    if k in seen:
+                        continue
+                    seen.add(k)
+                    directory = str(m.get("directory") or "diffusion_models").strip() or "diffusion_models"
+                    url = str(m.get("url") or "").strip()
+                    out.append(CheatModelDep(name=name, directory=directory, url=url))
+        for val in obj.values():
+            _extract_models_from_template_obj(val, out, seen)
+    elif isinstance(obj, list):
+        for item in obj:
+            _extract_models_from_template_obj(item, out, seen)
+
+
+def resolve_effective_cheat_models(
+    cheat: CheatCode | None,
+    *,
+    comfyui_dir: Path | None = None,
+) -> tuple[CheatModelDep, ...]:
+    """Return concrete `CheatModelDep` entries for `cheat`, expanding family stubs from local ComfyUI templates."""
+    if cheat is None:
+        return ()
+    if cheat.models and any("." in (m.name or "") for m in cheat.models):
+        return cheat.models
+    tid = (cheat.template_id or "").strip().lower()
+    if not tid:
+        return cheat.models
+    root = comfyui_dir if comfyui_dir is not None else _easel_comfyui_dir()
+    if root is None:
+        return cheat.models
+    cache_key = (str(root.resolve()).lower(), tid)
+    with _TEMPLATE_DEPS_CACHE_LOCK:
+        cached = _TEMPLATE_DEPS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached if cached else cheat.models
+
+    jpath = _index_local_comfyui_template_jsons(root).get(tid)
+    extracted: list[CheatModelDep] = []
+    if jpath is not None and jpath.is_file():
+        try:
+            raw = json.loads(jpath.read_text(encoding="utf-8", errors="replace"))
+            _extract_models_from_template_obj(raw, extracted, set())
+        except (OSError, ValueError):
+            extracted = []
+    result = tuple(extracted)
+    with _TEMPLATE_DEPS_CACHE_LOCK:
+        _TEMPLATE_DEPS_CACHE[cache_key] = result
+    return result if result else cheat.models
 
 
 def _walk_model_filenames(root: Path, *, max_depth: int = 5) -> set[str]:
@@ -1288,14 +1389,20 @@ def _model_dep_matches_inventory(dep_name: str, inventory: set[str] | frozenset[
     return False
 
 
-def _models_for_host_under_placement(cheat: CheatCode, host: str) -> list[str]:
-    """Determine which of `cheat.models` belong on `host` according to `cheat.placement` component split."""
+def _models_for_host_under_placement(
+    cheat: CheatCode,
+    host: str,
+    *,
+    comfyui_dir: Path | None = None,
+) -> list[str]:
+    """Determine which of `cheat`'s effective model deps belong on `host` according to `cheat.placement`."""
+    deps = resolve_effective_cheat_models(cheat, comfyui_dir=comfyui_dir)
     plc = cheat.placement
     if plc.mode in ("local-5060ti", "spark-a", "spark-b", "sparks-tp"):
-        return [m.name for m in cheat.models if m.name]
+        return [m.name for m in deps if m.name]
 
     assigned: list[str] = []
-    for dep in cheat.models:
+    for dep in deps:
         d = dep.directory.lower()
         if d in ("text_encoders", "clip", "clip_vision"):
             owner = plc.encoder_host
@@ -1371,7 +1478,7 @@ def audit_cheat_models_across_hosts(
     now = time.monotonic()
 
     for host in active.placement.target_hosts:
-        needed = _models_for_host_under_placement(active, host)
+        needed = _models_for_host_under_placement(active, host, comfyui_dir=comfyui_dir)
         if not needed:
             audits.append(HostModelAudit(host=host, present=0, total=0, missing=(), reachable=True))
             continue

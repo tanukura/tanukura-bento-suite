@@ -42,7 +42,12 @@ from tanukura_tui.rom_genie import (
     ModelResolutionItem,
 )
 
-from tanukura_bento.code_puppy.cartridge_runtime import _easel_comfyui_dir, _vault_model_roots
+from tanukura_bento.code_puppy.cartridge_runtime import (
+    _core_weight_tokens,
+    _easel_comfyui_dir,
+    _vault_model_roots,
+    resolve_effective_cheat_models,
+)
 from tanukura_bento.code_puppy.catalog import get_puppy_runtime_state_dir
 from tanukura_bento.storage.atomic import atomic_promote_file, atomic_write_text
 
@@ -317,22 +322,39 @@ def probe_system_storage(
     return result_vols, ram_used, ram_total
 
 
-def find_in_model_vault(filename: str, vault_root: Path) -> Path | None:
-    """Locate an existing non-empty master model file inside `vault_root` (case-insensitive)."""
+def find_in_model_vault(
+    filename: str,
+    vault_root: Path,
+    *,
+    allow_compatible: bool = True,
+) -> Path | None:
+    """Locate an existing non-empty master model file inside `vault_root` (exact match, then compatible revision)."""
     needle = (filename or "").strip().lower()
     if not needle or not vault_root.is_dir():
         return None
+    want_core = set(_core_weight_tokens(needle)) if allow_compatible else set()
+    compat_match: Path | None = None
     for root, dirs, files in os.walk(vault_root):
         dirs[:] = [d for d in dirs if not d.startswith(".") and d.lower() != ".quarantine"]
         for fname in files:
-            if fname.lower() == needle:
+            low = fname.lower()
+            if low == needle:
                 cand = Path(root) / fname
                 try:
                     if cand.is_file() and cand.stat().st_size > 0:
                         return cand
                 except OSError:
                     continue
-    return None
+            elif compat_match is None and len(want_core) >= 2:
+                cand_core = _core_weight_tokens(low)
+                if len(cand_core) >= 2 and set(cand_core) == want_core:
+                    cand = Path(root) / fname
+                    try:
+                        if cand.is_file() and cand.stat().st_size > 0:
+                            compat_match = cand
+                    except OSError:
+                        continue
+    return compat_match
 
 
 def _publish_bento_model_event(topic: str, payload: dict[str, Any]) -> None:
@@ -625,8 +647,14 @@ def resolve_and_link_cheat_models(
 
     items: list[ModelResolutionItem] = []
     req_download_gb = 0.0
+    eff_comfy_root = (
+        c_models.parent
+        if (c_models is not None and c_models.name.lower() == "models")
+        else comfyui_dir
+    )
+    effective_deps = resolve_effective_cheat_models(cheat, comfyui_dir=eff_comfy_root)
 
-    for dep in cheat.models:
+    for dep in effective_deps:
         target = (c_models / Path(dep.rel_path)) if c_models is not None else Path(dep.rel_path)
         if c_models is not None and target.is_file() and target.stat().st_size > 0:
             items.append(
@@ -640,15 +668,35 @@ def resolve_and_link_cheat_models(
             )
             continue
 
-        vault_match = find_in_model_vault(dep.name, v_root)
+        vault_match = find_in_model_vault(dep.name, v_root, allow_compatible=True)
         if vault_match is not None:
+            is_compat = vault_match.name.lower() != dep.name.lower()
+            link_target = (target.parent / vault_match.name) if is_compat else target
             if c_models is not None:
-                ok_link, note = link_vault_file_to_target(vault_match, target)
+                if link_target.is_file() and link_target.stat().st_size > 0:
+                    items.append(
+                        ModelResolutionItem(
+                            dep=dep,
+                            status="linked",
+                            target_path=str(link_target),
+                            vault_path=str(vault_match),
+                            size_gb=round(link_target.stat().st_size / _GIB, 2),
+                            message=(
+                                f"compatible in ComfyUI ({vault_match.name})"
+                                if is_compat
+                                else "present in ComfyUI models"
+                            ),
+                        )
+                    )
+                    continue
+                ok_link, note = link_vault_file_to_target(vault_match, link_target)
+                if ok_link and is_compat:
+                    note = f"hard-linked compatible ({vault_match.name})"
                 items.append(
                     ModelResolutionItem(
                         dep=dep,
                         status="newly_linked" if ok_link else "error",
-                        target_path=str(target),
+                        target_path=str(link_target),
                         vault_path=str(vault_match),
                         size_gb=round(vault_match.stat().st_size / _GIB, 2),
                         message=note,
@@ -661,7 +709,11 @@ def resolve_and_link_cheat_models(
                         status="linked",
                         vault_path=str(vault_match),
                         size_gb=round(vault_match.stat().st_size / _GIB, 2),
-                        message="present in vault (ComfyUI dir unconfigured)",
+                        message=(
+                            f"compatible in vault ({vault_match.name})"
+                            if is_compat
+                            else "present in vault (ComfyUI dir unconfigured)"
+                        ),
                     )
                 )
             continue

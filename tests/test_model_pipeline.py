@@ -247,3 +247,69 @@ def test_stage2_blocks_download_when_disk_space_is_insufficient(tmp_path: Path) 
     )
     assert not dl_called
     assert blocked.items[0].status == "insufficient_space"
+
+
+def test_stage1_expands_local_template_subgraphs_and_links_compatible_revisions(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    comfy = tmp_path / "ComfyUI"
+    (comfy / "models").mkdir(parents=True)
+    receipt = tmp_path / "state" / "pipeline.json"
+
+    # Vault holds preview3 revision + text encoder + VAE (no exact v1.0 filename)
+    vault_diff = vault / "diffusion" / "models" / "anima-preview3-base.safetensors"
+    vault_enc = vault / "encoders" / "qwen_3_06b_base.safetensors"
+    vault_vae = vault / "vae" / "qwen_image_vae.safetensors"
+    for f in (vault_diff, vault_enc, vault_vae):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"SAFETENSORS_WEIGHTS" * 64)
+
+    # Local ComfyUI workflow template JSON with subgraph properties.models
+    tdir = comfy / "venv" / "Lib" / "site-packages" / "comfyui_workflow_templates_core" / "templates"
+    tdir.mkdir(parents=True)
+    (tdir / "image_anima_preview.json").write_text(
+        json.dumps(
+            {
+                "definitions": {
+                    "subgraphs": [
+                        {
+                            "nodes": [
+                                {
+                                    "properties": {
+                                        "models": [
+                                            {"name": "anima-base-v1.0.safetensors", "directory": "diffusion_models"},
+                                            {"name": "qwen_3_06b_base.safetensors", "directory": "text_encoders"},
+                                            {"name": "qwen_image_vae.safetensors", "directory": "vae"},
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cart = builtin_easel_comfyui()
+    stub_cheat = CheatCode(
+        code="5A5A-CA75",
+        name="Anima Preview",
+        group="Image",
+        template_id="image_anima_preview",
+        models=(CheatModelDep("Anima", "diffusion_models", size_gb=5.2),),
+    )
+
+    plan = resolve_and_link_cheat_models(
+        cart,
+        stub_cheat,
+        comfyui_dir=comfy,
+        vault_root=vault,
+        state_path=receipt,
+    )
+    assert len(plan.items) == 3
+    assert all(i.status == "newly_linked" for i in plan.items)
+    assert (comfy / "models" / "diffusion_models" / "anima-preview3-base.safetensors").is_file()
+    assert os.path.samefile(vault_diff, comfy / "models" / "diffusion_models" / "anima-preview3-base.safetensors")
+    assert "compatible" in plan.items[0].message
+
