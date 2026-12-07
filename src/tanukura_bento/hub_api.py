@@ -42,6 +42,14 @@ WEB_DIST_DIR = Path(__file__).resolve().parent / "web_dist"
 REPO_WEB_DIST_DIR = Path(__file__).resolve().parents[2] / "web" / "dist"
 
 
+class OAuthProfilePayload(BaseModel):
+    scopes: list[str] | None = None
+    client_id: str | None = None
+    flow: str | None = None
+    authorization_url: str | None = None
+    token_url: str | None = None
+
+
 class PublishEventPayload(BaseModel):
     topic: str
     source_app: str = "bento-hub"
@@ -315,7 +323,7 @@ def mount_hub_routes(
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from None
 
-    # --- Redacted OAuth 2.0 Connection Status (`key-keep`, read-only, never exposes raw tokens) ---
+    # --- Redacted OAuth 2.0 Connection Status & Scope Configurator (`key-keep`, never exposes raw tokens) ---
     @app.get("/api/hub/oauth/providers")
     def hub_oauth_providers() -> dict[str, Any]:
         from tanukura_bento.code_puppy.oauth_command import list_oauth_providers
@@ -335,6 +343,56 @@ def mount_hub_routes(
         res = get_oauth_status(provider)
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=res.get("error", "Invalid OAuth provider"))
+        return res
+
+    @app.get("/api/hub/oauth/config/{provider}")
+    def hub_oauth_config_get(provider: str) -> dict[str, Any]:
+        from tanukura_bento.code_puppy.oauth_command import get_oauth_provider_config
+
+        res = get_oauth_provider_config(provider)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Invalid OAuth provider"))
+        return res
+
+    @app.post("/api/hub/oauth/config/{provider}", dependencies=[Depends(require_bento_token)])
+    def hub_oauth_config_save(provider: str, body: OAuthProfilePayload) -> dict[str, Any]:
+        from tanukura_bento.code_puppy.oauth_command import update_oauth_provider_config
+
+        res = update_oauth_provider_config(
+            provider,
+            scopes=body.scopes,
+            client_id=body.client_id,
+            flow=body.flow,
+            authorization_url=body.authorization_url,
+            token_url=body.token_url,
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Failed to save OAuth profile"))
+        return res
+
+    @app.delete("/api/hub/oauth/config/{provider}", dependencies=[Depends(require_bento_token)])
+    def hub_oauth_config_reset(provider: str) -> dict[str, Any]:
+        from tanukura_bento.code_puppy.oauth_command import reset_oauth_provider_config
+
+        res = reset_oauth_provider_config(provider)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Failed to reset OAuth profile"))
+        return res
+
+    @app.post("/api/hub/oauth/refresh/{provider}", dependencies=[Depends(require_bento_token)])
+    def hub_oauth_refresh(provider: str) -> dict[str, Any]:
+        from tanukura_bento.code_puppy.oauth_command import refresh_oauth_provider
+
+        res = refresh_oauth_provider(provider)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Failed to refresh OAuth token"))
+        return res
+
+    @app.delete("/api/hub/oauth/logout/{provider}", dependencies=[Depends(require_bento_token)])
+    def hub_oauth_logout(provider: str) -> dict[str, Any]:
+        from tanukura_bento.code_puppy.oauth_command import logout_oauth_provider
+
+        res = logout_oauth_provider(provider)
         return res
 
     # --- Canonical Grouped Tool Manifest (`tanukura.manifest/v1`, read-only) ---

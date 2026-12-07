@@ -53,7 +53,7 @@ def format_help_overview() -> str:
             ("manifest", "  /t manifest [group|search <q>|skim] [--json]  Grouped Tanukura tool manifest for instant skimming"),
             ("map", "  /t map <repo> [audit|callers <sym>|query <q>] [--json]  Native Rust Python repo-map & AST audit"),
             ("next", "  /t next <intent|id:step:outcome> [--resolve-code] [--json]  Route next tool & live code coordinates"),
-            ("oauth", "  /t oauth [login|logout|providers|refresh|status]  OAuth 2.0 Device Flow (RFC 8628) & Loopback PKCE via key-keep"),
+            ("oauth", "  /t oauth [login|logout|providers|refresh|scopes|status]  OAuth 2.0 providers, scopes & OS vault via key-keep"),
             ("preset", "  /t preset <full|minimal|visual>  Switch active LLM cartridge loadout preset"),
             ("sandbox", "  /t sandbox [build|cleanup|doctor|run|stop ...]  Standalone rootless Podman Linux /sandbox (graceful SIGTERM)"),
             ("status", "  /t status                  Show cartridge loadout, token savings & Bento localhost health"),

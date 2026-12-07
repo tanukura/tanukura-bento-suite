@@ -5,6 +5,7 @@ import {
   BookOpen,
   Check,
   Copy,
+  KeyRound,
   Layers,
   Lightbulb,
   Plus,
@@ -17,6 +18,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { ModalOverlay, Pill } from './components/Shared'
+import { OAuthTab } from './components/OAuthTab'
 import type {
   HubOverview,
   IdeaItem,
@@ -29,7 +31,7 @@ import type {
   SignalItem,
 } from './types'
 
-type NavTab = 'overview' | 'signals' | 'ideas' | 'knowledge' | 'governance' | 'sdk'
+type NavTab = 'overview' | 'oauth' | 'signals' | 'ideas' | 'knowledge' | 'governance' | 'sdk'
 
 const REFACTOR_PHASES = [
   '1. Audit & Cartography',
@@ -95,6 +97,7 @@ export default function App() {
 
   const nav: { id: NavTab; label: string; icon: typeof Activity; badge?: number }[] = [
     { id: 'overview', label: 'Control Plane', icon: Layers },
+    { id: 'oauth', label: 'OAuth & Scopes', icon: KeyRound },
     { id: 'signals', label: 'Signal Radar', icon: Radar, badge: ov?.counts.spike_signals || undefined },
     { id: 'ideas', label: 'Idea Accelerator', icon: Lightbulb, badge: ov?.counts.ideas || undefined },
     { id: 'knowledge', label: 'Knowledge & ADRs', icon: BookOpen },
@@ -750,6 +753,10 @@ export default function App() {
                   </div>
                 </div>
               </div>
+            )}
+
+            {tab === 'oauth' && (
+              <OAuthTab apiJson={apiJson} flash={flash} copyText={copyText} copiedId={copiedId} />
             )}
           </>
         )}

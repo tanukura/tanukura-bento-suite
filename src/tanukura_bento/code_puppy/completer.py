@@ -287,8 +287,9 @@ class TanukuraCompleter(_BaseCompleter):
                 for act, desc in (
                     ("login", "Run human-approved Device Flow or Loopback PKCE and store token in OS vault"),
                     ("logout", "Delete a stored OAuth token bundle from the vault"),
-                    ("providers", "List built-in OAuth 2.0 provider presets (cloudflare, github, google, linear, microsoft)"),
+                    ("providers", "List built-in OAuth 2.0 provider presets (finance, business, dev/AI, gaming, mobile)"),
                     ("refresh", "Silently refresh an existing stored OAuth token"),
+                    ("scopes", "View or customize saved OAuth scopes & public client_id for a provider"),
                     ("status", "Show redacted OAuth vault connection metadata (never raw tokens)"),
                 ):
                     if act.startswith(partial_low):
@@ -341,17 +342,36 @@ class TanukuraCompleter(_BaseCompleter):
 
         if subcmd_low == "oauth":
             act_token, arg_tail = rem_lstripped.split(" ", 1)
-            if act_token.lower() in ("login", "status", "refresh", "logout") and " " not in arg_tail.lstrip():
+            if act_token.lower() in ("login", "logout", "refresh", "scopes", "status") and " " not in arg_tail.lstrip():
                 prov_partial = arg_tail.lstrip()
                 prov_low = prov_partial.lower()
                 prov_start = -len(prov_partial)
-                for prov, desc in (
-                    ("cloudflare", "Cloudflare (RFC 7636 Loopback PKCE)"),
-                    ("github", "GitHub (RFC 8628 Device Flow)"),
-                    ("google", "Google / GCP / Workspace (RFC 7636 Loopback PKCE)"),
-                    ("linear", "Linear (RFC 7636 Loopback PKCE)"),
-                    ("microsoft", "Microsoft Entra / Graph (RFC 8628 Device Flow)"),
-                ):
+                from tanukura_bento.code_puppy.oauth_command import list_oauth_providers
+
+                prov_doc = list_oauth_providers()
+                prov_rows = [
+                    (str(p["id"]), f"[{p.get('category', 'oauth')}] {p['name']} ({p.get('default_flow', 'pkce').upper()})")
+                    for p in prov_doc.get("providers", [])
+                ]
+                if not prov_rows:
+                    prov_rows = [
+                        ("apple", "Apple (Sign in with Apple / iOS)"),
+                        ("battlenet", "Battle.net (Blizzard)"),
+                        ("cloudflare", "Cloudflare"),
+                        ("discord", "Discord"),
+                        ("epic", "Epic Games"),
+                        ("github", "GitHub"),
+                        ("google", "Google (Android Play / GCP / Workspace)"),
+                        ("huggingface", "Hugging Face Hub"),
+                        ("linear", "Linear"),
+                        ("microsoft", "Microsoft Entra / 365 / Graph"),
+                        ("quickbooks", "QuickBooks Online"),
+                        ("ramp", "Ramp Business Banking"),
+                        ("stripe", "Stripe Connect"),
+                        ("truelayer", "TrueLayer Open Banking"),
+                        ("xero", "Xero Accounting"),
+                    ]
+                for prov, desc in sorted(prov_rows, key=lambda item: item[0].lower()):
                     if prov.startswith(prov_low):
                         yield Completion(
                             prov,

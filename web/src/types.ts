@@ -121,3 +121,78 @@ export interface HubOverview {
   last_event_seq: number
   counts: Record<string, number>
 }
+
+export interface OAuthScopeOption {
+  scope: string
+  label: string
+  access: 'identity' | 'read' | 'write' | 'admin'
+  description: string
+}
+
+export interface OAuthProviderProfile {
+  provider: string
+  client_id: string
+  scopes: string[]
+  flow: 'auto' | 'device' | 'pkce'
+  authorization_url: string
+  token_url: string
+  device_authorization_url: string
+  customized: boolean
+}
+
+export interface OAuthProviderSpec {
+  id: string
+  name: string
+  category: string
+  default_flow: 'device' | 'pkce'
+  device_authorization_url: string
+  authorization_url: string
+  token_url: string
+  default_scopes: string[]
+  available_scopes: OAuthScopeOption[]
+  docs_url: string
+  notes: string
+  profile: OAuthProviderProfile
+}
+
+export interface OAuthCategory {
+  id: string
+  label: string
+  description: string
+}
+
+export interface NonOAuthPlatform {
+  id: string
+  name: string
+  category: string
+  auth_kind: string
+  guidance: string
+}
+
+export interface OAuthConnectionStatus {
+  provider: string
+  key_name: string
+  present: boolean
+  flow: string
+  scopes: string[]
+  client_id: string
+  has_refresh_token: boolean
+  obtained_at: string
+  expires_at: string
+  expired: boolean
+  storage_backend: string
+}
+
+export interface OAuthProvidersResponse {
+  ok: boolean
+  categories: OAuthCategory[]
+  providers: OAuthProviderSpec[]
+  non_oauth_platforms: NonOAuthPlatform[]
+}
+
+export interface OAuthStatusResponse {
+  ok: boolean
+  service: string
+  count: number
+  connections: OAuthConnectionStatus[]
+}

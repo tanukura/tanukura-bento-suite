@@ -167,9 +167,11 @@ def test_slash_oauth_completer_and_bento_cli_entrypoints(tmp_path: Path, monkeyp
 
     assert "oauth" in _complete("/t oa")
     acts = _complete("/t oauth ")
-    assert {"providers", "login", "status", "refresh", "logout"}.issubset(set(acts))
+    assert acts == ["login", "logout", "providers", "refresh", "scopes", "status"]
     provs = _complete("/t oauth login gi")
-    assert provs == ["github"]
+    assert provs == ["github", "gitlab"]
+    assert "stripe" in _complete("/t oauth scopes st")
+    assert "huggingface" in _complete("/t oauth scopes hu")
 
     help_txt = handle_tanukura_command(["help"], puppy_home=tmp_path / ".puppy")
     assert "/t oauth" in help_txt
@@ -321,6 +323,80 @@ def test_tui_system_bento_renders_oauth_pill() -> None:
     panel.push(sample)
     rendered = "\n".join(panel.render(120, 90))
     assert "oauth:2" in rendered
+
+
+def test_oauth_business_finance_providers_and_scope_configurator_api(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Expanded OAuth 2.0 providers (finance/business/dev/gaming/mobile) + `/t oauth scopes` + Hub GUI API round-trip."""
+    monkeypatch.setenv("BENTO_HOME", str(tmp_path / "bento_home"))
+    monkeypatch.setenv("KEY_KEEP_MASTER_KEY", "scope-config-test-key")
+    monkeypatch.delenv("TANUKURA_BENTO_TOKEN", raising=False)
+
+    # 1. Provider catalog includes requested finance, AI, gaming & identity providers + honest non-OAuth guidance
+    doc = list_oauth_providers()
+    assert doc["ok"] is True
+    ids = {p["id"] for p in doc["providers"]}
+    for expected in (
+        "apple",
+        "battlenet",
+        "discord",
+        "epic",
+        "github",
+        "google",
+        "huggingface",
+        "quickbooks",
+        "ramp",
+        "slack",
+        "stripe",
+        "truelayer",
+        "xero",
+    ):
+        assert expected in ids
+    non_ids = {p["id"] for p in doc["non_oauth_platforms"]}
+    assert {"steam", "us-banks-plaid", "icloud-personal", "shopify"}.issubset(non_ids)
+
+    # 2. `/t oauth scopes stripe` customizes & resets scopes cleanly
+    saved_txt = handle_tanukura_command(
+        ["oauth", "scopes", "stripe", "read_only", "read_write", "--client-id", "ca_test_123", "--json"],
+        puppy_home=tmp_path / ".puppy",
+    )
+    saved = json.loads(saved_txt)
+    assert saved["ok"] is True
+    assert saved["profile"]["scopes"] == ["read_only", "read_write"]
+    assert saved["profile"]["client_id"] == "ca_test_123"
+    assert saved["profile"]["customized"] is True
+
+    # 3. Bento Web Hub HTTP API (`GET/POST/DELETE /api/hub/oauth/config/{provider}`) mirrors `/t oauth scopes`
+    monkeypatch.setenv("TANUKURA_BENTO_HOME", str(tmp_path / "bento_home"))
+    monkeypatch.setenv("BENTO_TOKEN", "test-bento-cap-token-0123456789abcdef")
+    app = create_hub_app(register_bento=False)
+    client = TestClient(app, base_url="http://127.0.0.1:8760")
+    r_get = client.get("/api/hub/oauth/config/stripe")
+    assert r_get.status_code == 200
+    assert r_get.json()["profile"]["scopes"] == ["read_only", "read_write"]
+    assert len(r_get.json()["available_scopes"]) >= 2
+
+    auth_hdr = {"X-Bento-Token": "test-bento-cap-token-0123456789abcdef"}
+
+    # Unauthenticated mutation is blocked by AP-SEC-002 `require_bento_token`
+    r_unauth = client.post("/api/hub/oauth/config/huggingface", json={"scopes": ["openid"]})
+    assert r_unauth.status_code in (401, 403)
+
+    r_post = client.post(
+        "/api/hub/oauth/config/huggingface",
+        headers=auth_hdr,
+        json={"scopes": ["openid", "profile", "read-repos", "write-repos"], "client_id": "hf_app_42", "flow": "pkce"},
+    )
+    assert r_post.status_code == 200
+    assert r_post.json()["profile"]["scopes"] == ["openid", "profile", "read-repos", "write-repos"]
+    assert r_post.json()["profile"]["client_id"] == "hf_app_42"
+
+    r_reset = client.delete("/api/hub/oauth/config/stripe", headers=auth_hdr)
+    assert r_reset.status_code == 200
+    assert r_reset.json()["profile"]["scopes"] == ["read_only"]
+    assert r_reset.json()["profile"]["customized"] is False
 
 
 @pytest.mark.skipif(
