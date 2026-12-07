@@ -72,6 +72,9 @@ _LIBRARY: CartridgeLibrary | None = None
 _HOST_MODEL_CACHE: dict[str, tuple[float, bool, frozenset[str], str]] = {}
 _HOST_CACHE_TTL_S = 120.0
 _HOST_REFRESH_INFLIGHT: set[str] = set()
+# Endpoint served-model cache: (endpoint, engine) -> (monotonic_ts, reachable, tuple[served_model_id, ...])
+_SERVED_CACHE: dict[tuple[str, str], tuple[float, bool, tuple[str, ...]]] = {}
+_SERVED_CACHE_TTL_S = 30.0
 
 _DEFAULT_SPARK_SSH: dict[str, str] = {
     "spark-a": "hot-stuff-aa24",
@@ -1046,6 +1049,37 @@ def _models_for_host_under_placement(cheat: CheatCode, host: str) -> list[str]:
     return assigned
 
 
+def _served_models_for_host(spec: CartridgeSpec, host: str) -> tuple[str, ...]:
+    """Return cached live served LLM model IDs on endpoints backing `host` (never blocks TUI)."""
+    now = time.monotonic()
+    served_all: list[str] = []
+    for role in spec.roles:
+        eng = (role.engine or "").strip().lower()
+        if eng not in ("tensorfold", "vllm", "lmstudio") or not role.endpoint:
+            continue
+        target = (role.target or "").strip().lower()
+        matches_host = (
+            target == host
+            or (target == "spark-tp2" and host in ("spark-a", "spark-b"))
+            or (not target and host == "spire-gpu" and eng == "lmstudio")
+        )
+        if not matches_host:
+            continue
+        key = (role.endpoint.strip(), eng)
+        with _HOST_CACHE_LOCK:
+            cached = _SERVED_CACHE.get(key)
+        if cached is not None and (now - cached[0]) <= _SERVED_CACHE_TTL_S:
+            ok, models = cached[1], cached[2]
+        else:
+            ok, found = _probe_served_models(role.endpoint, engine=eng, timeout=0.6)
+            models = tuple(found)
+            with _HOST_CACHE_LOCK:
+                _SERVED_CACHE[key] = (now, ok, models)
+        if ok and models:
+            served_all.extend(models)
+    return tuple(served_all)
+
+
 def audit_cheat_models_across_hosts(
     spec: CartridgeSpec,
     cheat: CheatCode | None = None,
@@ -1056,8 +1090,8 @@ def audit_cheat_models_across_hosts(
 ) -> tuple[HostModelAudit, ...]:
     """Audit required models across EVERY VRAM host assigned by `cheat.placement` (`5060 Ti`, `spark-a`, `spark-b`).
 
-    Never blocks the TUI: reads local `<comfyui>/models` + `F:\\MODELS` fast and uses cached Spark
-    inventories (triggering a background refresh when stale).
+    Never blocks the TUI: reads local `<comfyui>/models` + `F:\\MODELS` fast, recognizes live served
+    LLM models on `tensorfold`/`vllm`/`lmstudio` endpoints, and uses cached Spark inventories.
     """
     active = cheat if cheat is not None else spec.active_cheat
     if active is None:
@@ -1072,6 +1106,23 @@ def audit_cheat_models_across_hosts(
         if not needed:
             audits.append(HostModelAudit(host=host, present=0, total=0, missing=(), reachable=True))
             continue
+
+        # If an LLM inference endpoint for this host is already serving the model live, satisfy it immediately!
+        live_served = _served_models_for_host(spec, host) if remote_inventories is None else ()
+        if live_served:
+            still_needed = [n for n in needed if not _model_matches(n, list(live_served))]
+            if not still_needed:
+                audits.append(
+                    HostModelAudit(
+                        host=host,
+                        present=len(needed),
+                        total=len(needed),
+                        missing=(),
+                        reachable=True,
+                        note=f"live: {live_served[0]}",
+                    )
+                )
+                continue
 
         if host == "spire-gpu":
             # Build local inventory recursively across `<comfyui>/models`, `extra_model_paths.yaml`, and vaults (`F:\MODELS`).
@@ -1515,7 +1566,13 @@ def boot_cartridge_async(spec: CartridgeSpec, deck: ConsoleDeckState) -> None:
             raw_warns = staged.get("warnings")
             deck.host_warnings = tuple(str(w) for w in raw_warns) if isinstance(raw_warns, list) else ()
 
-            # 4. Sync active workspace repo to the Bridge + reset Cart tok/s counters + route Code Puppy.
+            # 4. Sync active workspace repo to the Bridge + reset stale Cart/stream counters + route Code Puppy.
+            try:
+                from tanukura_bento.code_puppy.telemetry import reset_stream_metrics
+
+                reset_stream_metrics()
+            except Exception:  # noqa: BLE001
+                pass
             is_comfy = spec.application == "comfyui"
             if spec.workflow == "3-tier-hybrid" and bridge_ok:
                 sync_bridge_repo(spec.router.bridge_endpoint)

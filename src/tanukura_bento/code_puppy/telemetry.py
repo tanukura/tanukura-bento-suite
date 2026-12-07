@@ -1136,6 +1136,18 @@ def _recent_turn_rps() -> float:
     return round(len(recent) / span, 2)
 
 
+def reset_stream_metrics() -> None:
+    """Clear per-session observed chat stream ITL, TTFT, and RPS buffers (e.g. when booting a new cartridge)."""
+    _STATE["itl_samples"].clear()
+    _STATE["ttft_samples"].clear()
+    _STATE["turn_times"].clear()
+    _STATE["last_output_tokens"] = 0
+    _STATE["last_token_ts"] = 0.0
+    _STATE["turn_active"] = False
+    _STATE["turn_start_ts"] = 0.0
+    _STATE["turn_ttft_recorded"] = False
+
+
 def compute_reading() -> ComputeSample | None:
     """One reading for the drawer: the cards, the live turn counters, and the month ledger.
 
@@ -1161,26 +1173,53 @@ def compute_reading() -> ComputeSample | None:
     obs_last = float(_STATE["ttft_samples"][-1]) if _STATE["ttft_samples"] else 0.0
     obs_rps = _recent_turn_rps()
 
-    # Attach live observed chat TTFT/last/RPS whenever Prometheus didn't supply a newer live value.
+    active_model_raw = str(getattr(status, "model", "") or "").strip()
+    active_model_low = active_model_raw.lower()
+    active_cart_workflow = ""
+    try:
+        from tanukura_bento.code_puppy.bento_editor import _STATE as _ED_STATE
+
+        frame = _ED_STATE.get("frame")
+        tts_panel = getattr(frame, "tts", None)
+        deck = getattr(tts_panel, "deck", None)
+        inserted = getattr(deck, "inserted", None)
+        if inserted is not None:
+            active_cart_workflow = str(getattr(inserted, "workflow", "") or "").strip().lower()
+    except Exception:  # noqa: BLE001
+        active_cart_workflow = ""
+
+    cluster_models = {d.model.strip().lower() for d in cluster_devices if d.model}
+    is_bridge_model = "tanukura-tensor" in active_model_low
+    is_direct_sparks = (
+        not is_bridge_model
+        and bool(cluster_devices)
+        and (
+            active_cart_workflow == "tp-cluster"
+            or (bool(active_model_low) and any(cm in active_model_low or active_model_low.endswith(cm) for cm in cluster_models))
+        )
+    )
+
+    # Attach live observed chat TTFT/last/RPS to the device actually serving the active model!
     if devices and (obs_p50 > 0.0 or obs_last > 0.0 or obs_rps > 0.0):
-        has_ttft = any(d.ttft_ms > 0.0 for d in devices)
-        has_last = any(d.ttft_last_ms > 0.0 for d in devices)
-        has_rps = any(d.rps > 0.0 for d in devices)
-        if not has_ttft or not has_last or not has_rps:
+        target_idx = 0
+        if is_direct_sparks:
+            for idx, dev in enumerate(devices):
+                if dev.group or dev.remote:
+                    target_idx = idx
+                    break
+        target_dev = devices[target_idx]
+        if target_dev.ttft_ms <= 0.0 or target_dev.ttft_last_ms <= 0.0 or target_dev.rps <= 0.0:
             from dataclasses import replace
 
-            first = devices[0]
-            devices = (
-                replace(
-                    first,
-                    ttft_ms=first.ttft_ms or obs_p50,
-                    ttft_p95_ms=first.ttft_p95_ms or obs_p95,
-                    ttft_p99_ms=first.ttft_p99_ms or obs_p99,
-                    ttft_last_ms=first.ttft_last_ms or obs_last,
-                    rps=first.rps or obs_rps,
-                ),
-                *devices[1:],
+            updated_dev = replace(
+                target_dev,
+                ttft_ms=target_dev.ttft_ms or obs_p50,
+                ttft_p95_ms=target_dev.ttft_p95_ms or obs_p95,
+                ttft_p99_ms=target_dev.ttft_p99_ms or obs_p99,
+                ttft_last_ms=target_dev.ttft_last_ms or obs_last,
+                rps=target_dev.rps or obs_rps,
             )
+            devices = (*devices[:target_idx], updated_dev, *devices[target_idx + 1 :])
 
     # Pull live engine error_rate and per-VRAM / TP / Cart tok/s from ClusterEnginePoller + bridge perf.
     error_rate = 0.0
@@ -1190,12 +1229,13 @@ def compute_reading() -> ComputeSample | None:
         error_rate = max((float(v.get("error_rate") or 0.0) for v in prom_vals), default=0.0)
 
     perf: dict[str, Any] = {}
-    try:
-        from tanukura_bento.code_puppy.cartridge_runtime import read_bridge_perf
+    if not is_direct_sparks:
+        try:
+            from tanukura_bento.code_puppy.cartridge_runtime import read_bridge_perf
 
-        perf = read_bridge_perf()
-    except Exception:  # noqa: BLE001
-        perf = {}
+            perf = read_bridge_perf()
+        except Exception:  # noqa: BLE001
+            perf = {}
 
     sp_perf = perf.get("sparks") if isinstance(perf.get("sparks"), dict) else {}
     lc_perf = perf.get("local") if isinstance(perf.get("local"), dict) else {}
@@ -1204,31 +1244,65 @@ def compute_reading() -> ComputeSample | None:
     stream_live_tps = round(1000.0 / stream_itl[-1], 1) if stream_itl else 0.0
     stream_avg_tps = round(1000.0 / (sum(stream_itl) / len(stream_itl)), 1) if stream_itl else 0.0
 
-    cart_local_tps = float(lc_perf.get("decode_tps") or lc_perf.get("live_tps") or 0.0) or stream_live_tps
-    cart_local_avg_tps = float(lc_perf.get("avg_decode_tps") or lc_perf.get("avg_tps") or 0.0) or stream_avg_tps
-    cart_local_pp = float(lc_perf.get("avg_prefill_tps") or lc_perf.get("prefill_tps") or 0.0)
-    cart_local_tg = float(lc_perf.get("decode_tps") or lc_perf.get("avg_decode_tps") or 0.0) or stream_live_tps
-    cart_local_e2e = float(lc_perf.get("avg_e2e_tps") or lc_perf.get("e2e_tps") or 0.0)
-    cart_local_tpot = float(lc_perf.get("avg_tpot_ms") or lc_perf.get("tpot_ms") or 0.0)
-    cart_local_in = int(lc_perf.get("prompt_tokens") or 0)
-    cart_local_out = int(lc_perf.get("completion_tokens") or 0)
+    if is_direct_sparks:
+        # Direct dual-GB10 Sparks (`tp-cluster`): do NOT credit live stream tok/s or stale bridge stats to RTX 5060 Ti!
+        cart_local_tps = 0.0
+        cart_local_avg_tps = 0.0
+        cart_local_pp = 0.0
+        cart_local_tg = 0.0
+        cart_local_e2e = 0.0
+        cart_local_tpot = 0.0
+        cart_local_in = 0
+        cart_local_out = 0
+        cart_local_turns = 0
 
-    cart_sparks_tps = float(sp_perf.get("live_tps") or 0.0)
-    cart_sparks_avg_tps = float(sp_perf.get("avg_tps") or 0.0)
-    cart_sparks_pp = float(sp_perf.get("avg_prefill_tps") or sp_perf.get("prefill_tps") or 0.0)
-    cart_sparks_tg = float(sp_perf.get("decode_tps") or sp_perf.get("avg_decode_tps") or 0.0)
-    cart_sparks_e2e = float(sp_perf.get("avg_e2e_tps") or sp_perf.get("e2e_tps") or 0.0)
-    cart_sparks_tpot = float(sp_perf.get("avg_tpot_ms") or sp_perf.get("tpot_ms") or 0.0)
-    cart_sparks_in = int(sp_perf.get("prompt_tokens") or 0)
-    cart_sparks_out = int(sp_perf.get("completion_tokens") or 0)
+        prom_tp_live = max(
+            ((round(1000.0 / d.inter_token_ms, 1) if d.inter_token_ms > 0.0 else 0.0) for d in cluster_devices),
+            default=0.0,
+        )
+        cart_sparks_tg = stream_live_tps or prom_tp_live
+        cart_sparks_tps = cart_sparks_tg
+        cart_sparks_avg_tps = stream_avg_tps or cart_sparks_tg
+        cart_sparks_pp = max((d.prefill_tps for d in cluster_devices), default=0.0)
+        cart_sparks_e2e = 0.0
+        cart_sparks_tpot = round(1000.0 / cart_sparks_tg, 1) if cart_sparks_tg > 0.0 else 0.0
+        cart_sparks_in = _count(status, "context_tokens")
+        cart_sparks_out = _count(status, "output_tokens")
+        cart_sparks_turns = len(_STATE["turn_times"])
 
-    cart_overall_tps = float(ov_perf.get("overall_tps") or 0.0)
-    cart_overall_pp = float(ov_perf.get("prefill_tps") or 0.0)
-    cart_overall_tg = float(ov_perf.get("decode_tps") or 0.0)
-    cart_overall_e2e = float(ov_perf.get("e2e_tps") or cart_overall_tps)
-    cart_overall_tpot = float(ov_perf.get("tpot_ms") or 0.0)
-    cart_sparks_turns = int(sp_perf.get("turns") or 0)
-    cart_local_turns = int(lc_perf.get("turns") or 0)
+        cart_overall_tps = cart_sparks_avg_tps or cart_sparks_tps
+        cart_overall_pp = cart_sparks_pp
+        cart_overall_tg = cart_sparks_tg
+        cart_overall_e2e = cart_sparks_tg
+        cart_overall_tpot = cart_sparks_tpot
+    else:
+        cart_local_tps = float(lc_perf.get("decode_tps") or lc_perf.get("live_tps") or 0.0) or stream_live_tps
+        cart_local_avg_tps = float(lc_perf.get("avg_decode_tps") or lc_perf.get("avg_tps") or 0.0) or stream_avg_tps
+        cart_local_pp = float(lc_perf.get("avg_prefill_tps") or lc_perf.get("prefill_tps") or 0.0)
+        cart_local_tg = float(lc_perf.get("decode_tps") or lc_perf.get("avg_decode_tps") or 0.0) or stream_live_tps
+        cart_local_e2e = float(lc_perf.get("avg_e2e_tps") or lc_perf.get("e2e_tps") or 0.0)
+        cart_local_tpot = float(lc_perf.get("avg_tpot_ms") or lc_perf.get("tpot_ms") or 0.0)
+        cart_local_in = int(lc_perf.get("prompt_tokens") or 0)
+        cart_local_out = int(lc_perf.get("completion_tokens") or 0)
+
+        # Prefer true decode (`tg`) tok/s for Sparks TP2 headline/avg metrics rather than prefill-inflated `e2e`.
+        cart_sparks_tg = float(sp_perf.get("decode_tps") or sp_perf.get("avg_decode_tps") or 0.0)
+        cart_sparks_avg_tg = float(sp_perf.get("avg_decode_tps") or sp_perf.get("decode_tps") or 0.0)
+        cart_sparks_tps = cart_sparks_tg or float(sp_perf.get("live_tps") or 0.0)
+        cart_sparks_avg_tps = cart_sparks_avg_tg or float(sp_perf.get("avg_tps") or 0.0)
+        cart_sparks_pp = float(sp_perf.get("avg_prefill_tps") or sp_perf.get("prefill_tps") or 0.0)
+        cart_sparks_e2e = float(sp_perf.get("avg_e2e_tps") or sp_perf.get("e2e_tps") or 0.0)
+        cart_sparks_tpot = float(sp_perf.get("avg_tpot_ms") or sp_perf.get("tpot_ms") or 0.0)
+        cart_sparks_in = int(sp_perf.get("prompt_tokens") or 0)
+        cart_sparks_out = int(sp_perf.get("completion_tokens") or 0)
+
+        cart_overall_tg = float(ov_perf.get("decode_tps") or 0.0)
+        cart_overall_tps = cart_overall_tg or float(ov_perf.get("overall_tps") or 0.0)
+        cart_overall_pp = float(ov_perf.get("prefill_tps") or 0.0)
+        cart_overall_e2e = float(ov_perf.get("e2e_tps") or cart_overall_tps)
+        cart_overall_tpot = float(ov_perf.get("tpot_ms") or 0.0)
+        cart_sparks_turns = int(sp_perf.get("turns") or 0)
+        cart_local_turns = int(lc_perf.get("turns") or 0)
 
     # Enrich each ComputeDevice with its real live + average pp/tg tok/s (splitting TP pair by VRAM share).
     if devices:

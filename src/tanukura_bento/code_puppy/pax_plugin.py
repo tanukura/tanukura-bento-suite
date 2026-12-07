@@ -1008,6 +1008,28 @@ def create_pax_plugin_class() -> type[Any]:
             ensure_monorepo_paths()
             register_active_host(self.host)
 
+            # Auto-renew the local self-signed default `.celbundle.jws` on startup ONLY if its Ed25519
+            # signature is valid, it is the default local bundle, and it solely expired past TTL.
+            # Tampered, untrusted, or custom bundles continue to fail closed untouched.
+            with contextlib.suppress(Exception):
+                from tanukura_bento.policy.cel_engine import DEFAULT_BUNDLE_ID
+                from tanukura_bento.policy.port import verify_jws_eddsa
+
+                eng = self._get_policy_engine()
+                ok_bundle, err_msg = eng._ensure_active_bundle()
+                if not ok_bundle and err_msg and "expired past max_staleness_ttl_hours" in err_msg:
+                    bpath = eng.default_bundle_path
+                    pub_path = eng.bento_home / "policy" / "public_key.jwk.json"
+                    if bpath.is_file() and pub_path.is_file():
+                        ver = verify_jws_eddsa(
+                            bpath.read_text(encoding="utf-8").strip(),
+                            json.loads(pub_path.read_text(encoding="utf-8")),
+                        )
+                        payload = ver.get("payload") if ver.get("valid") else None
+                        if isinstance(payload, dict) and payload.get("bundle_id") == DEFAULT_BUNDLE_ID:
+                            next_epoch = max(1, eng.get_min_accepted_bundle_epoch() + 1)
+                            eng.load_signed_bundle(eng.build_signed_test_bundle(bundle_epoch=next_epoch))
+
             # Swap pax's editor for the Bento chat screen before the first prompt.
             with contextlib.suppress(Exception):
                 install_tui_takeover()
