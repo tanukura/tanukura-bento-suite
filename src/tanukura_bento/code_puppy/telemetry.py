@@ -20,7 +20,7 @@ import time
 import urllib.request
 import weakref
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -31,10 +31,12 @@ from tanukura_bento.code_puppy.catalog import get_puppy_runtime_state_dir
 from tanukura_bento.storage.atomic import atomic_write_text
 
 __all__ = [
-    "ClusterEnginePoller",
     "DEVICE_POLL_S",
+    "CartThroughputLedger",
+    "ClusterEnginePoller",
     "DevicePoller",
     "UsageLedger",
+    "cart_throughput_ledger",
     "cluster_devices_from_snapshot",
     "compute_reading",
     "device_samples",
@@ -43,7 +45,9 @@ __all__ = [
     "mark_turn_started",
     "parse_nvidia_smi",
     "parse_prometheus_engine",
+    "reset_all_time_cart_avg",
     "reset_live_status",
+    "reset_stream_metrics",
     "stop_telemetry",
     "usage_ledger",
 ]
@@ -75,9 +79,12 @@ _STATE: dict[str, Any] = {
     "devices": None,
     "cluster_engine": None,
     "ledger": None,
+    "cart_perf": None,
     "itl": deque(maxlen=24),
     "itl_last": None,  # (status_id, token_count, monotonic_ts)
     "prompt_at": None,  # monotonic ts of the latest prompt awaiting first token
+    "turn_started_at": None,  # monotonic ts of active turn start for all-time direct ledger
+    "turn_ttft_s": 0.0,  # measured TTFT (s) for active turn
     "ttft_samples": deque(maxlen=32),
     "turn_times": deque(maxlen=64),
 }
@@ -1017,16 +1024,199 @@ def _usage_path() -> Path:
     return get_puppy_runtime_state_dir() / "tanukura" / "usage.json"
 
 
+def _cart_perf_path() -> Path:
+    """`<code_puppy state>/tanukura/cart_perf_ledger.json` — persistent all-time cart throughput avg."""
+    return get_puppy_runtime_state_dir() / "tanukura" / "cart_perf_ledger.json"
+
+
+class CartThroughputLedger:
+    """Persistent all-time cart throughput averages across restarts & cartridges until explicitly reset."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self._path = Path(path) if path is not None else _cart_perf_path()
+        self._lock = threading.Lock()
+        self._data: dict[str, Any] = self._load()
+
+    @staticmethod
+    def _empty() -> dict[str, Any]:
+        return {
+            "turns": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "prefill_s": 0.0,
+            "decode_s": 0.0,
+            "elapsed_s": 0.0,
+            "bridge_last_turns": 0,
+            "bridge_last_in": 0,
+            "bridge_last_out": 0,
+            "bridge_last_prefill_s": 0.0,
+            "bridge_last_decode_s": 0.0,
+            "bridge_last_elapsed_s": 0.0,
+        }
+
+    def _load(self) -> dict[str, Any]:
+        base = self._empty()
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return base
+        if not isinstance(raw, dict):
+            return base
+        for k, default in base.items():
+            val = raw.get(k, default)
+            try:
+                base[k] = max(0, int(val)) if isinstance(default, int) else max(0.0, float(val))
+            except (TypeError, ValueError):
+                pass
+        return base
+
+    def _save_locked(self) -> None:
+        try:
+            atomic_write_text(self._path, json.dumps(self._data, sort_keys=True))
+        except OSError:
+            pass
+
+    def record_direct_turn(
+        self,
+        *,
+        prompt_tokens: int,
+        completion_tokens: int,
+        elapsed_s: float,
+        ttft_s: float = 0.0,
+    ) -> None:
+        """Record one completed non-bridge turn (e.g. direct Sparks TP2) into the all-time ledger."""
+        p_tok = max(0, int(prompt_tokens))
+        c_tok = max(0, int(completion_tokens))
+        dt = max(0.0, float(elapsed_s))
+        if (p_tok <= 0 and c_tok <= 0) or dt <= 0.0:
+            return
+        pre_s = max(0.0, min(dt, float(ttft_s)))
+        dec_s = max(0.0, dt - pre_s)
+        if dec_s <= 0.0 and c_tok > 0:
+            dec_s = dt
+        with self._lock:
+            self._data["turns"] = int(self._data["turns"]) + 1
+            self._data["prompt_tokens"] = int(self._data["prompt_tokens"]) + p_tok
+            self._data["completion_tokens"] = int(self._data["completion_tokens"]) + c_tok
+            self._data["prefill_s"] = round(float(self._data["prefill_s"]) + pre_s, 4)
+            self._data["decode_s"] = round(float(self._data["decode_s"]) + dec_s, 4)
+            self._data["elapsed_s"] = round(float(self._data["elapsed_s"]) + dt, 4)
+            self._save_locked()
+
+    def sync_bridge_perf(self, perf: Mapping[str, Any]) -> None:
+        """Absorb any newly completed turns from `tanukura-tensor` bridge `perf` without double-counting."""
+        if not isinstance(perf, Mapping):
+            return
+        sp = perf.get("sparks") if isinstance(perf.get("sparks"), Mapping) else {}
+        lc = perf.get("local") if isinstance(perf.get("local"), Mapping) else {}
+        ov = perf.get("overall") if isinstance(perf.get("overall"), Mapping) else {}
+        b_turns = int(ov.get("turns") or (int(sp.get("turns") or 0) + int(lc.get("turns") or 0)))
+        if b_turns <= 0:
+            with self._lock:
+                if int(self._data["bridge_last_turns"]) != 0:
+                    self._data["bridge_last_turns"] = 0
+                    self._data["bridge_last_in"] = 0
+                    self._data["bridge_last_out"] = 0
+                    self._data["bridge_last_prefill_s"] = 0.0
+                    self._data["bridge_last_decode_s"] = 0.0
+                    self._data["bridge_last_elapsed_s"] = 0.0
+                    self._save_locked()
+            return
+        b_in = int(ov.get("prompt_tokens") or (int(sp.get("prompt_tokens") or 0) + int(lc.get("prompt_tokens") or 0)))
+        b_out = int(
+            ov.get("completion_tokens") or (int(sp.get("completion_tokens") or 0) + int(lc.get("completion_tokens") or 0))
+        )
+        b_pre_s = float(sp.get("prefill_s") or 0.0) + float(lc.get("prefill_s") or 0.0)
+        b_dec_s = float(sp.get("decode_s") or 0.0) + float(lc.get("decode_s") or 0.0)
+        b_el_s = float(ov.get("elapsed_s") or (float(sp.get("elapsed_s") or 0.0) + float(lc.get("elapsed_s") or 0.0)))
+        if b_el_s <= 0.0:
+            b_el_s = b_pre_s + b_dec_s
+        if b_dec_s <= 0.0 and b_out > 0 and b_el_s > 0.0:
+            b_dec_s = max(0.0, b_el_s - b_pre_s) or b_el_s
+
+        with self._lock:
+            prev_t = int(self._data["bridge_last_turns"])
+            if b_turns == prev_t:
+                return
+            if b_turns < prev_t:
+                # Bridge restarted/reset externally; add full new counters without erasing prior all-time history.
+                d_t, d_in, d_out, d_pre, d_dec, d_el = b_turns, b_in, b_out, b_pre_s, b_dec_s, b_el_s
+            else:
+                d_t = b_turns - prev_t
+                d_in = max(0, b_in - int(self._data["bridge_last_in"]))
+                d_out = max(0, b_out - int(self._data["bridge_last_out"]))
+                d_pre = max(0.0, b_pre_s - float(self._data["bridge_last_prefill_s"]))
+                d_dec = max(0.0, b_dec_s - float(self._data["bridge_last_decode_s"]))
+                d_el = max(0.0, b_el_s - float(self._data["bridge_last_elapsed_s"]))
+            self._data["turns"] = int(self._data["turns"]) + d_t
+            self._data["prompt_tokens"] = int(self._data["prompt_tokens"]) + d_in
+            self._data["completion_tokens"] = int(self._data["completion_tokens"]) + d_out
+            self._data["prefill_s"] = round(float(self._data["prefill_s"]) + d_pre, 4)
+            self._data["decode_s"] = round(float(self._data["decode_s"]) + d_dec, 4)
+            self._data["elapsed_s"] = round(float(self._data["elapsed_s"]) + d_el, 4)
+            self._data["bridge_last_turns"] = b_turns
+            self._data["bridge_last_in"] = b_in
+            self._data["bridge_last_out"] = b_out
+            self._data["bridge_last_prefill_s"] = round(b_pre_s, 4)
+            self._data["bridge_last_decode_s"] = round(b_dec_s, 4)
+            self._data["bridge_last_elapsed_s"] = round(b_el_s, 4)
+            self._save_locked()
+
+    def summary(self) -> dict[str, Any]:
+        """Return computed all-time prefill/decode/e2e/tpot averages and cumulative token/turn totals."""
+        with self._lock:
+            t = int(self._data["turns"])
+            p_tok = int(self._data["prompt_tokens"])
+            c_tok = int(self._data["completion_tokens"])
+            pre_s = float(self._data["prefill_s"])
+            dec_s = float(self._data["decode_s"])
+            el_s = float(self._data["elapsed_s"])
+        pp_tps = round(p_tok / pre_s, 1) if (p_tok > 0 and pre_s > 0.0) else 0.0
+        tg_tps = round(c_tok / dec_s, 1) if (c_tok > 0 and dec_s > 0.0) else 0.0
+        e2e_tps = round((p_tok + c_tok) / el_s, 1) if ((p_tok + c_tok) > 0 and el_s > 0.0) else 0.0
+        tpot_ms = round((dec_s * 1000.0) / c_tok, 1) if (c_tok > 0 and dec_s > 0.0) else 0.0
+        return {
+            "turns": t,
+            "prompt_tokens": p_tok,
+            "completion_tokens": c_tok,
+            "prefill_tps": pp_tps,
+            "decode_tps": tg_tps,
+            "e2e_tps": e2e_tps,
+            "overall_tps": tg_tps or e2e_tps,
+            "tpot_ms": tpot_ms,
+        }
+
+    def reset(self) -> None:
+        """Explicitly clear all-time cart throughput averages (invoked from TUI CONFIGURATIONS)."""
+        with self._lock:
+            self._data = self._empty()
+            self._save_locked()
+
+
+def cart_throughput_ledger() -> CartThroughputLedger:
+    """Singleton persistent all-time CartThroughputLedger."""
+    ledger = _STATE["cart_perf"]
+    if ledger is None:
+        ledger = _STATE["cart_perf"] = CartThroughputLedger()
+    return ledger
+
+
 def mark_prompt_sent() -> None:
     """Record an in-memory prompt timestamp so live TTFT & RPS react on the next streamed token."""
     now_m = time.monotonic()
     _STATE["turn_times"].append(now_m)
     _STATE["prompt_at"] = now_m
+    _STATE["turn_started_at"] = now_m
+    _STATE["turn_ttft_s"] = 0.0
 
 
 def mark_turn_started() -> None:
     """Record an in-memory turn start timestamp for live RPS estimation."""
-    _STATE["turn_times"].append(time.monotonic())
+    now_m = time.monotonic()
+    _STATE["turn_times"].append(now_m)
+    if _STATE.get("turn_started_at") is None:
+        _STATE["turn_started_at"] = now_m
+        _STATE["turn_ttft_s"] = 0.0
 
 
 def reset_live_status() -> None:
@@ -1079,8 +1269,28 @@ def install_status_telemetry() -> bool:
 
 
 def _bank_turn(status: Any) -> None:
-    """Bank a finished turn's output tokens; a counter pax has not filled in banks nothing."""
-    usage_ledger().add(_count(status, "output_tokens"))
+    """Bank a finished turn's tokens into usage & (for non-bridge models) the all-time cart avg ledger."""
+    out_tok = _count(status, "output_tokens")
+    usage_ledger().add(out_tok)
+    in_tok = _count(status, "context_tokens")
+    model_low = str(getattr(status, "model", "") or "").strip().lower()
+    started = _STATE.get("turn_started_at")
+    ttft_s = float(_STATE.get("turn_ttft_s") or 0.0)
+    _STATE["turn_started_at"] = None
+    _STATE["turn_ttft_s"] = 0.0
+    # Bridge turns (`tanukura-tensor`) are absorbed with exact timing via `sync_bridge_perf`; direct turns bank here.
+    if "tanukura-tensor" not in model_low and (out_tok > 0 or in_tok > 0):
+        elapsed_s = max(0.05, time.monotonic() - float(started)) if isinstance(started, (int, float)) else 0.0
+        if elapsed_s <= 0.0 and _STATE["itl"] and out_tok > 0:
+            avg_itl_s = (sum(_STATE["itl"]) / len(_STATE["itl"])) / 1000.0
+            elapsed_s = max(0.05, avg_itl_s * out_tok + ttft_s)
+        if elapsed_s > 0.0:
+            cart_throughput_ledger().record_direct_turn(
+                prompt_tokens=in_tok,
+                completion_tokens=out_tok,
+                elapsed_s=elapsed_s,
+                ttft_s=ttft_s,
+            )
 
 
 def _sample_stream_itl(status: Any) -> tuple[float, ...]:
@@ -1116,6 +1326,7 @@ def _sample_stream_ttft(status: Any) -> tuple[float, float, float]:
             _STATE["prompt_at"] = None
             if 5.0 <= dt_ms <= 300_000.0:
                 _STATE["ttft_samples"].append(round(dt_ms, 1))
+                _STATE["turn_ttft_s"] = dt_ms / 1000.0
     samples = sorted(_STATE["ttft_samples"])
     if not samples:
         return (0.0, 0.0, 0.0)
@@ -1137,15 +1348,26 @@ def _recent_turn_rps() -> float:
 
 
 def reset_stream_metrics() -> None:
-    """Clear per-session observed chat stream ITL, TTFT, and RPS buffers (e.g. when booting a new cartridge)."""
-    _STATE["itl_samples"].clear()
+    """Clear per-session observed chat stream ITL, TTFT, and RPS buffers (preserves all-time ledger)."""
+    _STATE["itl"].clear()
+    _STATE["itl_last"] = None
+    _STATE["prompt_at"] = None
+    _STATE["turn_started_at"] = None
+    _STATE["turn_ttft_s"] = 0.0
     _STATE["ttft_samples"].clear()
     _STATE["turn_times"].clear()
-    _STATE["last_output_tokens"] = 0
-    _STATE["last_token_ts"] = 0.0
-    _STATE["turn_active"] = False
-    _STATE["turn_start_ts"] = 0.0
-    _STATE["turn_ttft_recorded"] = False
+
+
+def reset_all_time_cart_avg() -> None:
+    """Explicitly reset the persistent all-time Cart Throughput ledger, bridge perf, and stream buffers."""
+    cart_throughput_ledger().reset()
+    reset_stream_metrics()
+    try:
+        from tanukura_bento.code_puppy.cartridge_runtime import reset_bridge_perf
+
+        reset_bridge_perf()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def compute_reading() -> ComputeSample | None:
@@ -1228,14 +1450,18 @@ def compute_reading() -> ComputeSample | None:
         prom_vals = poller.metrics_by_api().values()
         error_rate = max((float(v.get("error_rate") or 0.0) for v in prom_vals), default=0.0)
 
-    perf: dict[str, Any] = {}
-    if not is_direct_sparks:
-        try:
-            from tanukura_bento.code_puppy.cartridge_runtime import read_bridge_perf
+    # Always absorb newly completed bridge turns into the persistent all-time cart ledger!
+    bridge_perf_all: dict[str, Any] = {}
+    try:
+        from tanukura_bento.code_puppy.cartridge_runtime import read_bridge_perf
 
-            perf = read_bridge_perf()
-        except Exception:  # noqa: BLE001
-            perf = {}
+        bridge_perf_all = read_bridge_perf()
+        if bridge_perf_all:
+            cart_throughput_ledger().sync_bridge_perf(bridge_perf_all)
+    except Exception:  # noqa: BLE001
+        bridge_perf_all = {}
+
+    perf: dict[str, Any] = {} if is_direct_sparks else bridge_perf_all
 
     sp_perf = perf.get("sparks") if isinstance(perf.get("sparks"), dict) else {}
     lc_perf = perf.get("local") if isinstance(perf.get("local"), dict) else {}
@@ -1303,6 +1529,18 @@ def compute_reading() -> ComputeSample | None:
         cart_overall_tpot = float(ov_perf.get("tpot_ms") or 0.0)
         cart_sparks_turns = int(sp_perf.get("turns") or 0)
         cart_local_turns = int(lc_perf.get("turns") or 0)
+
+    # `★ cart avg` is always cumulative all-time (persisted across restarts & swaps until reset in TUI CONFIGURATIONS).
+    all_time = cart_throughput_ledger().summary()
+    cart_overall_turns = int(all_time.get("turns") or 0)
+    cart_overall_in_tok = int(all_time.get("prompt_tokens") or 0)
+    cart_overall_out_tok = int(all_time.get("completion_tokens") or 0)
+    if cart_overall_turns > 0:
+        cart_overall_pp = float(all_time.get("prefill_tps") or 0.0)
+        cart_overall_tg = float(all_time.get("decode_tps") or 0.0)
+        cart_overall_e2e = float(all_time.get("e2e_tps") or 0.0)
+        cart_overall_tps = float(all_time.get("overall_tps") or 0.0)
+        cart_overall_tpot = float(all_time.get("tpot_ms") or 0.0)
 
     # Enrich each ComputeDevice with its real live + average pp/tg tok/s (splitting TP pair by VRAM share).
     if devices:
@@ -1429,6 +1667,9 @@ def compute_reading() -> ComputeSample | None:
         cart_overall_decode_tps=cart_overall_tg,
         cart_overall_e2e_tps=cart_overall_e2e,
         cart_overall_tpot_ms=cart_overall_tpot,
+        cart_overall_turns=cart_overall_turns,
+        cart_overall_in_tok=cart_overall_in_tok,
+        cart_overall_out_tok=cart_overall_out_tok,
         cart_sparks_turns=cart_sparks_turns,
         cart_local_turns=cart_local_turns,
     )

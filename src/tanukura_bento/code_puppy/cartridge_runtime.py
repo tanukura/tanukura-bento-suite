@@ -1576,7 +1576,6 @@ def boot_cartridge_async(spec: CartridgeSpec, deck: ConsoleDeckState) -> None:
             is_comfy = spec.application == "comfyui"
             if spec.workflow == "3-tier-hybrid" and bridge_ok:
                 sync_bridge_repo(spec.router.bridge_endpoint)
-                reset_bridge_perf(spec.router.bridge_endpoint)
                 activate_cartridge_in_code_puppy(spec)
             elif spec.workflow != "3-tier-hybrid" and not is_comfy and alive:
                 activate_cartridge_in_code_puppy(spec)

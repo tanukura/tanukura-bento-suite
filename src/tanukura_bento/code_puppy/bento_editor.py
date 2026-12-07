@@ -93,6 +93,7 @@ from tanukura_bento.code_puppy.telemetry import (
     compute_reading,
     install_status_telemetry,
     mark_prompt_sent,
+    reset_all_time_cart_avg,
     stop_telemetry,
 )
 from tanukura_bento.code_puppy.tensor_panel import TensorPanel  # background tensor_feed for Spark metrics
@@ -374,7 +375,10 @@ def current_frame() -> ChatFrame:
             on_download_models=_on_download_models,
         )
         emulator = EmulatorPanel(library, models=models, targets=targets)
-        tui_config = TuiConfigPanel(on_change=_persist_tui_appearance)
+        tui_config = TuiConfigPanel(
+            on_change=_persist_tui_appearance,
+            on_reset_cart_avg=reset_all_time_cart_avg,
+        )
         remembered = load_active_panel()
         initial_tab = remembered if remembered in DRAWER_PANELS else DRAWER_PANELS[0]
         _STATE["frame"] = ChatFrame(

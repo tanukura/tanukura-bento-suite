@@ -457,3 +457,45 @@ def test_cluster_engine_poller_fast_cadence_contract() -> None:
     assert poller._interval <= 0.5
     assert poller._DEAD_BACKOFF_S >= 10.0
     assert poller._RPS_WINDOW_S <= 15.0
+
+
+def test_cart_throughput_ledger_persists_all_time_and_only_resets_explicitly(tmp_path: Path) -> None:
+    """All-time cart throughput survives reloads & bridge resets and only clears on explicit reset()."""
+    ledger_path = tmp_path / "cart_perf_ledger.json"
+    led = telemetry.CartThroughputLedger(ledger_path)
+
+    # 1. Direct Sparks TP2 turn recorded directly
+    led.record_direct_turn(prompt_tokens=2000, completion_tokens=400, elapsed_s=6.0, ttft_s=1.0)
+    s1 = led.summary()
+    assert s1["turns"] == 1
+    assert s1["prompt_tokens"] == 2000
+    assert s1["completion_tokens"] == 400
+    assert s1["decode_tps"] == pytest.approx(80.0)  # 400 / 5.0s
+    assert s1["prefill_tps"] == pytest.approx(2000.0)
+
+    # 2. Bridge turns absorbed once (zero double-counting on repeated syncs!)
+    bridge_perf = {
+        "overall": {"turns": 2, "prompt_tokens": 1000, "completion_tokens": 200, "elapsed_s": 5.0},
+        "sparks": {"turns": 1, "prompt_tokens": 600, "completion_tokens": 100, "prefill_s": 0.5, "decode_s": 1.5, "elapsed_s": 2.0},
+        "local": {"turns": 1, "prompt_tokens": 400, "completion_tokens": 100, "prefill_s": 0.5, "decode_s": 2.5, "elapsed_s": 3.0},
+    }
+    led.sync_bridge_perf(bridge_perf)
+    led.sync_bridge_perf(bridge_perf)  # idempotent!
+    s2 = led.summary()
+    assert s2["turns"] == 3
+    assert s2["prompt_tokens"] == 3000
+    assert s2["completion_tokens"] == 600
+
+    # 3. Persists across fresh process reload AND survives external bridge reset!
+    reloaded = telemetry.CartThroughputLedger(ledger_path)
+    reloaded.sync_bridge_perf({"overall": {"turns": 0}})
+    assert reloaded.summary()["turns"] == 3
+    assert reloaded.summary()["completion_tokens"] == 600
+
+    # 4. Explicit reset (from TUI CONFIGURATIONS) zeroes everything atomically!
+    reloaded.reset()
+    s_reset = telemetry.CartThroughputLedger(ledger_path).summary()
+    assert s_reset["turns"] == 0
+    assert s_reset["prompt_tokens"] == 0
+    assert s_reset["completion_tokens"] == 0
+    assert s_reset["decode_tps"] == 0.0
