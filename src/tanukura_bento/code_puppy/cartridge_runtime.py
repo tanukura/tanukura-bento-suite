@@ -31,6 +31,7 @@ from tanukura_tui.cartridge import (
     CartridgeSpec,
     CheatCode,
     HostModelAudit,
+    builtin_dsf_v41_gb10,
     builtin_easel_comfyui,
     builtin_forma_forge,
 )
@@ -95,8 +96,8 @@ def shared_cartridge_library() -> CartridgeLibrary:
     with _LIB_LOCK:
         if _LIBRARY is None:
             lib = CartridgeLibrary(cartridges_dir())
-            # Seed built-in application cartridges once into the live user library if absent.
-            for built in (builtin_easel_comfyui(), builtin_forma_forge()):
+            # Seed built-in application & cluster cartridges once into the live user library if absent.
+            for built in (builtin_dsf_v41_gb10(), builtin_easel_comfyui(), builtin_forma_forge()):
                 if lib.get(built.cart_id) is None:
                     try:
                         lib.save(built)
@@ -1489,13 +1490,13 @@ def boot_cartridge_async(spec: CartridgeSpec, deck: ConsoleDeckState) -> None:
             if deck.inserted is None or deck.inserted.cart_id != spec.cart_id:
                 return
 
-            # 2. Ensure local bridge/status services in `--persistent --heal` mode so stale/orphaned
-            #    bridge PIDs are automatically replaced with the latest code and never idle-reaped.
+            # 2. Ensure local bridge/status services in client-lease (`--heal`, NOT `--persistent`) mode
+            #    so stale bridge PIDs are replaced AND idle shutdown reaps them automatically if Puppy exits.
             svc_ok = True
             svc_note = ""
             if spec.workflow == "3-tier-hybrid":
                 deck.set_boot_result(False, "ready", f"PRE-BOOT · starting/healing bridge for {spec.name}…")
-                svc_ok, svc_note = _run_tensor_services("ensure", "--persistent", "--heal")
+                svc_ok, svc_note = _run_tensor_services("ensure", "--heal")
 
             bridge_ok = True
             if spec.workflow == "3-tier-hybrid" and spec.router.bridge_endpoint:

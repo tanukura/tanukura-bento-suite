@@ -190,7 +190,7 @@ def _stop_local_tensor_services_if_last_client() -> bool:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=6.0,
+                timeout=12.0,
                 check=False,
                 creationflags=creationflags,
             )
@@ -203,7 +203,7 @@ def _stop_local_tensor_services_if_last_client() -> bool:
                     text=True,
                     encoding="utf-8",
                     errors="replace",
-                    timeout=6.0,
+                    timeout=12.0,
                     check=False,
                     creationflags=creationflags,
                 )
@@ -392,6 +392,14 @@ def current_frame() -> ChatFrame:
         _STATE["tensor"] = TensorPanel()
         _STATE["tensor"].start_services()
         _STATE["tensor"].feed.start()
+        try:
+            from tanukura_tui import tensor_supervisor
+
+            sup = tensor_supervisor.current()
+            if sup is not None:
+                sup.install_exit_hooks()
+        except Exception:  # noqa: BLE001
+            pass
     return _STATE["frame"]
 
 
