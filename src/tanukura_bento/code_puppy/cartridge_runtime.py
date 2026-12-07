@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -799,22 +800,14 @@ def verify_cheat_code_models(
     models_root = (root / "models") if root is not None else None
     vaults = vault_roots if vault_roots is not None else _vault_model_roots()
 
-    # Build a fast filename lookup across known vault subfolders if needed.
-    vault_names: set[str] = set()
+    # Build a recursive filename lookup across ComfyUI models, extra_model_paths.yaml, and shared vaults.
+    inventory: set[str] = set()
+    if root is not None:
+        inventory.update(_walk_model_filenames(root / "models"))
+        for extra_root in _extra_comfyui_model_roots(root):
+            inventory.update(_walk_model_filenames(extra_root))
     for v_root in vaults:
-        if not v_root.is_dir():
-            continue
-        for sub in (v_root, *(d for d in v_root.iterdir() if d.is_dir())):
-            try:
-                for item in sub.iterdir():
-                    if item.is_file() and item.stat().st_size > 0:
-                        vault_names.add(item.name.lower())
-                    elif item.is_dir():
-                        for nested in item.iterdir():
-                            if nested.is_file() and nested.stat().st_size > 0:
-                                vault_names.add(nested.name.lower())
-            except OSError:
-                continue
+        inventory.update(_walk_model_filenames(v_root))
 
     present = 0
     missing: list[str] = []
@@ -824,7 +817,7 @@ def verify_cheat_code_models(
             cand = models_root / Path(dep.rel_path)
             if cand.is_file() and cand.stat().st_size > 0:
                 found = True
-        if not found and dep.name.lower() in vault_names:
+        if not found and _model_dep_matches_inventory(dep.name, inventory):
             found = True
         if found:
             present += 1
@@ -904,8 +897,91 @@ def refresh_remote_host_models_async(hosts: tuple[str, ...] = ("spark-a", "spark
     threading.Thread(target=_worker, name="tanukura-host-model-audit", daemon=True).start()
 
 
+_WEIGHT_EXTS: tuple[str, ...] = (".safetensors", ".ckpt", ".gguf", ".pt", ".pth", ".bin", ".onnx")
+_SKIP_WALK_DIRS: frozenset[str] = frozenset({".cache", ".git", "__pycache__", ".model-mapper-backups"})
+_VARIANT_NOISE_RE = re.compile(
+    r"^(?:v\d+(?:\.\d+)*|preview\d*|beta\d*|alpha\d*|rc\d*|fp\d+|bf\d+|int\d+|q\d(?:_[a-z0-9]+)?|e\d+m\d+(?:fn)?|pruned|convrot|scaled|comfyui|official)$"
+)
+
+
+def _walk_model_filenames(root: Path, *, max_depth: int = 5) -> set[str]:
+    """Collect lowercase non-empty filenames recursively under `root` (bounded depth, skips caches)."""
+    names: set[str] = set()
+    if not root.is_dir():
+        return names
+    base_depth = len(root.parts)
+    try:
+        for dirpath, dirnames, filenames in os.walk(root):
+            cur = Path(dirpath)
+            depth = len(cur.parts) - base_depth
+            dirnames[:] = [d for d in dirnames if d not in _SKIP_WALK_DIRS and not d.startswith(".")]
+            if depth >= max_depth:
+                dirnames.clear()
+            for fname in filenames:
+                low = fname.lower()
+                if not low.endswith(_WEIGHT_EXTS):
+                    continue
+                try:
+                    if (cur / fname).stat().st_size > 0:
+                        names.add(low)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return names
+
+
+def _extra_comfyui_model_roots(comfyui_dir: Path | None) -> list[Path]:
+    """Read any configured paths from `<comfyui>/extra_model_paths.yaml` using stdlib only."""
+    if comfyui_dir is None:
+        return []
+    yaml_path = comfyui_dir / "extra_model_paths.yaml"
+    if not yaml_path.is_file():
+        return []
+    roots: list[Path] = []
+    base: Path | None = None
+    try:
+        for raw_line in yaml_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            stripped = raw_line.split("#", 1)[0].strip()
+            if not stripped or ":" not in stripped:
+                continue
+            key, val = stripped.split(":", 1)
+            key = key.strip().lower()
+            val = val.strip().strip("\"'")
+            if not val:
+                continue
+            if key == "base_path":
+                cand = Path(val)
+                base = cand
+                if cand.is_dir() and cand not in roots:
+                    roots.append(cand)
+            elif key != "is_default":
+                cand = Path(val)
+                if not cand.is_absolute() and base is not None:
+                    cand = base / cand
+                if cand.is_dir() and cand not in roots:
+                    roots.append(cand)
+    except OSError:
+        pass
+    return roots
+
+
+def _core_weight_tokens(filename: str) -> tuple[str, ...]:
+    """Extract stable model-identity tokens from a weight filename, stripping version/quant suffixes."""
+    low = Path(filename.strip()).name.lower()
+    stem = low
+    for ext in _WEIGHT_EXTS:
+        if stem.endswith(ext):
+            stem = stem[: -len(ext)]
+            break
+    else:
+        return ()
+    parts = [tok for tok in re.split(r"[\s_\-]+", stem) if tok]
+    return tuple(tok for tok in parts if not _VARIANT_NOISE_RE.match(tok))
+
+
 def _model_dep_matches_inventory(dep_name: str, inventory: set[str] | frozenset[str]) -> bool:
-    """True when exact filename OR recognizable stem token (for high-level index names like `Wan 2.2`) is present."""
+    """True when exact filename, family index name, or compatible revision/quant variant is present."""
     needle = dep_name.strip().lower()
     if not needle:
         return True
@@ -917,6 +993,15 @@ def _model_dep_matches_inventory(dep_name: str, inventory: set[str] | frozenset[
         tokens = [t for t in norm.split("_") if len(t) >= 2]
         if tokens and any(all(tok in fn.replace("-", "_") for tok in tokens[:2]) for fn in inventory):
             return True
+        return False
+    # Exact-family revision/precision match (e.g. `anima-base-v1.0.safetensors` <-> `anima-preview3-base.safetensors`).
+    core = _core_weight_tokens(needle)
+    if len(core) >= 2:
+        core_set = set(core)
+        for fn in inventory:
+            cand_core = _core_weight_tokens(fn)
+            if len(cand_core) >= 2 and set(cand_core) == core_set:
+                return True
     return False
 
 
@@ -969,32 +1054,15 @@ def audit_cheat_models_across_hosts(
             continue
 
         if host == "spire-gpu":
-            # Build local inventory from `<comfyui>/models` + Model Vault (`F:\MODELS`)
+            # Build local inventory recursively across `<comfyui>/models`, `extra_model_paths.yaml`, and vaults (`F:\MODELS`).
             root = comfyui_dir if comfyui_dir is not None else _easel_comfyui_dir()
             local_names: set[str] = set()
-            if root is not None and (root / "models").is_dir():
-                for sub in (root / "models").iterdir():
-                    if sub.is_dir():
-                        try:
-                            for f in sub.iterdir():
-                                if f.is_file() and f.stat().st_size > 0:
-                                    local_names.add(f.name.lower())
-                        except OSError:
-                            continue
+            if root is not None:
+                local_names.update(_walk_model_filenames(root / "models"))
+                for extra_root in _extra_comfyui_model_roots(root):
+                    local_names.update(_walk_model_filenames(extra_root))
             for v_root in (vault_roots if vault_roots is not None else _vault_model_roots()):
-                if not v_root.is_dir():
-                    continue
-                for sub in (v_root, *(d for d in v_root.iterdir() if d.is_dir())):
-                    try:
-                        for item in sub.iterdir():
-                            if item.is_file() and item.stat().st_size > 0:
-                                local_names.add(item.name.lower())
-                            elif item.is_dir():
-                                for nested in item.iterdir():
-                                    if nested.is_file() and nested.stat().st_size > 0:
-                                        local_names.add(nested.name.lower())
-                    except OSError:
-                        continue
+                local_names.update(_walk_model_filenames(v_root))
             missing = tuple(n for n in needed if not _model_dep_matches_inventory(n, local_names))
             audits.append(
                 HostModelAudit(

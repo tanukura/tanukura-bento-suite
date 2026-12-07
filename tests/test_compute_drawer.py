@@ -524,3 +524,48 @@ def test_tui_config_persist_callback_never_reverts_live_selection_and_alt_l_togg
         assert frame.panel_key("alt-l") is False
     finally:
         panel.reset_defaults()
+
+
+def test_audit_matches_anima_revision_variants_nested_dirs_and_extra_model_paths(tmp_path) -> None:
+    """Audit scans nested ComfyUI model folders + extra_model_paths.yaml and recognizes compatible weight revisions."""
+    from tanukura_tui.cartridge import builtin_easel_comfyui
+
+    from tanukura_bento.code_puppy.cartridge_runtime import (
+        audit_cheat_models_across_hosts,
+        verify_cheat_code_models,
+    )
+
+    comfy_dir = tmp_path / "ComfyUI"
+    nested_diff = comfy_dir / "models" / "diffusion_models" / "anima"
+    nested_diff.mkdir(parents=True)
+    # Compatible Anima base revision (`anima-preview3-base.safetensors`) nested inside subfolder
+    (nested_diff / "anima-preview3-base.safetensors").write_bytes(b"weights")
+
+    # Text encoder stored in a separate path referenced by `extra_model_paths.yaml`
+    ext_root = tmp_path / "ExtraModels"
+    (ext_root / "text_encoders").mkdir(parents=True)
+    (ext_root / "text_encoders" / "qwen_3_06b_base.safetensors").write_bytes(b"enc")
+    (comfy_dir / "extra_model_paths.yaml").write_text(
+        f"custom:\n  base_path: {ext_root}\n  text_encoders: text_encoders\n",
+        encoding="utf-8",
+    )
+
+    # VAE stored deeply inside a vault directory
+    vault = tmp_path / "Vault"
+    (vault / "shared" / "vae").mkdir(parents=True)
+    (vault / "shared" / "vae" / "qwen_image_vae.safetensors").write_bytes(b"vae")
+
+    comfy = builtin_easel_comfyui()
+    anima = comfy.cheat_by_code("1991-001E")
+    assert anima is not None
+
+    audits = audit_cheat_models_across_hosts(comfy, anima, comfyui_dir=comfy_dir, vault_roots=[vault])
+    assert len(audits) == 1
+    audit = audits[0]
+    # Base weight, text encoder, and VAE all match; optional turbo LoRA (absent) is NOT falsely matched!
+    assert audit.present == 3
+    assert audit.total == 4
+    assert audit.missing == ("anima-turbo-lora-v0.2.safetensors",)
+
+    present, total, missing = verify_cheat_code_models(anima, comfyui_dir=comfy_dir, vault_roots=[vault])
+    assert (present, total, missing) == (3, 4, ["anima-turbo-lora-v0.2.safetensors"])
