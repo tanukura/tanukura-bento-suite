@@ -738,6 +738,66 @@ WORKFLOW_REGISTRY: tuple[WorkflowSpec, ...] = (
             ),
         ),
     ),
+    WorkflowSpec(
+        id="ecosystem-synergy-review",
+        title="Cross-Tool Synergy & Integration Audit (New Tool / Feature)",
+        category="governance",
+        summary=(
+            "Mandatory review whenever developing any new Tanukura tool, service, or capability: "
+            "investigate practical ways it can compose with existing tools, workflows, MCP resources, "
+            "key-keep OAuth, api-atlas, Bento Event Bus, and the Web Hub / TUI."
+        ),
+        triggers=(
+            "new tool",
+            "build a new tool",
+            "new feature synergy",
+            "cross-tool integration",
+            "ecosystem synergy",
+            "integrate with existing tools",
+            "new service",
+        ),
+        preconditions=(
+            "A new Tanukura tool, cartridge, service, or major capability is being designed or implemented.",
+        ),
+        invariants=("mcp_loadout_isolation",),
+        cli_examples=(
+            '/t manifest synergy "external banking oauth api scanner"',
+            '/t next "build a new tool synergy" --json',
+            "tanukura-hub workflow ecosystem-synergy-review --json",
+        ),
+        steps=(
+            WorkflowStep(
+                step=1,
+                id="manifest.synergy_check",
+                tool="tanukura-bento-suite/tool-manifest",
+                entrypoint="tanukura_bento.code_puppy.tool_manifest.suggest_ecosystem_synergies",
+                action="Run `tanukura_bento_loadout(action='synergy_check', target='<feature>')` and skim `bento://manifest/skim` to find overlapping or complementary Tanukura tools.",
+                inputs=("feature_description",),
+                outputs=("matched_tools", "matched_workflows", "integration_checklist"),
+                transitions={"ok": "repo_map.locate_touchpoints"},
+            ),
+            WorkflowStep(
+                step=2,
+                id="repo_map.locate_touchpoints",
+                tool="tanukura-map",
+                entrypoint="tanukura_bento.code_puppy.repo_map.map_query",
+                action="Inspect exact symbols & callers in `tanukura-bento-suite` (`mcp_server`, `hub_api`, `completer`, `workflows`) before wiring integrations.",
+                inputs=("repo", "query"),
+                outputs=("matched_symbols",),
+                transitions={"ok": "integration.wire_and_report"},
+            ),
+            WorkflowStep(
+                step=3,
+                id="integration.wire_and_report",
+                tool="tanukura-bento-suite",
+                entrypoint="tanukura_bento.code_puppy.tool_manifest.write_static_tools_manifest",
+                action="Wire high-value synergies (MCP, `/t` CLI, Hub GUI, `key-keep` OAuth, `api-atlas`, Event Bus), refresh `MANIFEST.json`, and present a brief Ecosystem Synergy Check to the user.",
+                inputs=("synergy_plan",),
+                outputs=("updated_manifest", "synergy_summary"),
+                transitions={"ok": "done"},
+            ),
+        ),
+    ),
 )
 
 WORKFLOW_BY_ID: dict[str, WorkflowSpec] = {wf.id: wf for wf in WORKFLOW_REGISTRY}

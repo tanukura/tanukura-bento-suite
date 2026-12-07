@@ -170,6 +170,9 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                     "repo_map",
                     "oauth_providers",
                     "oauth_status",
+                    "oauth_discover",
+                    "oauth_scopes",
+                    "synergy_check",
                     "sandbox_doctor",
                     "sandbox_run",
                     "api_scan",
@@ -177,8 +180,8 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                 ],
                 "description": (
                     "Operation to perform on the shared Tanukura Bento loadout, grouped tool manifest, "
-                    "workflow registry, Rust repo map, redacted key-keep OAuth status, Podman /sandbox, "
-                    "or external API Atlas capability scanner."
+                    "workflow registry, Rust repo map, key-keep OAuth 2.0 (providers/status/discover/scopes), "
+                    "cross-tool synergy advisor, Podman /sandbox, or external API Atlas capability scanner."
                 ),
                 "default": "status",
             },
@@ -190,9 +193,28 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                     "cartridge ID/alias for `enable`/`disable`; "
                     "optional workflow ID for `workflows`; intent / `workflow:step:outcome` for `workflow_next`; "
                     "`<repo>` / `<repo>:<query>` / `<repo>:callers:<sym>` / `<repo>:audit` for `repo_map`; "
-                    "optional provider ID for `oauth_status`; shell command string for `sandbox_run`; "
+                    "optional provider ID for `oauth_status`/`oauth_scopes`; domain/URL for `oauth_discover`; "
+                    "short description of a new tool/feature for `synergy_check`; "
+                    "shell command string for `sandbox_run`; "
                     "remote URL (`<url>` or `<api_id>=<url>`) for `api_scan`; or optional `<api_id>` for `api_list`."
                 ),
+            },
+            "save": {
+                "type": "boolean",
+                "description": "For `oauth_discover`: set true to save the discovered provider into key-keep oauth_profiles.json.",
+            },
+            "provider_id": {
+                "type": "string",
+                "description": "Optional custom provider slug for `oauth_discover`.",
+            },
+            "scopes": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "For `oauth_scopes`: optional list of scopes to save for `target` provider (omit to read).",
+            },
+            "allow_localhost": {
+                "type": "boolean",
+                "description": "For `oauth_discover` / `api_scan`: allow loopback URLs in local dev/test environments.",
             },
         },
     },
@@ -342,6 +364,36 @@ class BentoMCPDispatcher:
             from tanukura_bento.code_puppy.oauth_command import get_oauth_status
 
             return get_oauth_status(target)
+
+        if action == "oauth_discover":
+            from tanukura_bento.code_puppy.oauth_command import discover_oauth_endpoint
+
+            if not target:
+                return {"ok": False, "error": "Missing `target` domain or URL for `oauth_discover`."}
+            return discover_oauth_endpoint(
+                target,
+                provider_id=str(arguments.get("provider_id") or "").strip(),
+                save=bool(arguments.get("save", False)),
+                allow_localhost=bool(arguments.get("allow_localhost", False)),
+            )
+
+        if action == "oauth_scopes":
+            from tanukura_bento.code_puppy.oauth_command import (
+                get_oauth_provider_config,
+                update_oauth_provider_config,
+            )
+
+            if not target:
+                return {"ok": False, "error": "Missing `target` provider ID for `oauth_scopes`."}
+            raw_scopes = arguments.get("scopes")
+            if isinstance(raw_scopes, list):
+                return update_oauth_provider_config(target, scopes=[str(s) for s in raw_scopes])
+            return get_oauth_provider_config(target)
+
+        if action == "synergy_check":
+            from tanukura_bento.code_puppy.tool_manifest import suggest_ecosystem_synergies
+
+            return suggest_ecosystem_synergies(target)
 
         if action == "manifest":
             from tanukura_bento.code_puppy.tool_manifest import (
@@ -1004,9 +1056,13 @@ class BentoMCPDispatcher:
                                 "Use `tanukura_bento_loadout` to: "
                                 "(1) route multi-tool tasks (`action='workflow_next'`, `action='workflows'`), "
                                 "(2) query the native Rust Python AST repo-map (`action='repo_map'`, target='<repo>:<query>' or '<repo>:callers:<sym>' or '<repo>:audit'), "
-                                "(3) inspect redacted `key-keep` OAuth 2.0 connections (`action='oauth_providers'` / `action='oauth_status'`), "
-                                "(4) inspect or run commands in durable Podman `/sandbox` (`action='sandbox_doctor'` / `action='sandbox_run'`), or "
-                                "(5) enable/disable cartridges and switch presets (`action='apply_preset'` / `'enable'` / `'disable'`). "
+                                "(3) inspect, discover (.well-known / RFC 8414 / 9728), or configure `key-keep` OAuth 2.0 providers & scopes (`action='oauth_providers'` / `'oauth_status'` / `'oauth_discover'` / `'oauth_scopes'`), "
+                                "(4) inspect or run commands in durable Podman `/sandbox` (`action='sandbox_doctor'` / `action='sandbox_run'`), "
+                                "(5) scan external APIs (`action='api_scan'` / `'api_list'`), or "
+                                "(6) enable/disable cartridges and switch presets (`action='apply_preset'` / `'enable'` / `'disable'`). "
+                                "MANDATORY SYNERGY CHECK: Whenever designing or building any new tool or service for Tanukura, call "
+                                "`tanukura_bento_loadout(action='synergy_check', target='<what you are building>')` and inspect `bento://manifest/skim` "
+                                "to identify practical integrations with existing tools, workflows, MCP resources, `key-keep`, `api-atlas`, and the Bento Hub GUI before finalizing. "
                                 "Never request raw passwords or secrets — guide humans to `/t oauth login`."
                             ),
                         },

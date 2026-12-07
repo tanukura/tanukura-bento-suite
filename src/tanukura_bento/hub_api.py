@@ -50,6 +50,13 @@ class OAuthProfilePayload(BaseModel):
     token_url: str | None = None
 
 
+class OAuthDiscoverPayload(BaseModel):
+    target: str
+    provider_id: str = ""
+    save: bool = False
+    allow_localhost: bool = False
+
+
 class PublishEventPayload(BaseModel):
     topic: str
     source_app: str = "bento-hub"
@@ -343,6 +350,20 @@ def mount_hub_routes(
         res = get_oauth_status(provider)
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=res.get("error", "Invalid OAuth provider"))
+        return res
+
+    @app.post("/api/hub/oauth/discover", dependencies=[Depends(require_bento_token)])
+    def hub_oauth_discover(body: OAuthDiscoverPayload) -> dict[str, Any]:
+        from tanukura_bento.code_puppy.oauth_command import discover_oauth_endpoint
+
+        res = discover_oauth_endpoint(
+            body.target,
+            provider_id=body.provider_id,
+            save=body.save,
+            allow_localhost=body.allow_localhost,
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "OAuth discovery failed"))
         return res
 
     @app.get("/api/hub/oauth/config/{provider}")

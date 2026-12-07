@@ -68,17 +68,46 @@ def _build_scoped_vault(
 
 
 def list_oauth_providers() -> dict[str, Any]:
-    """Return all built-in OAuth 2.0 providers (with saved scope/client_id profiles), categories & non-OAuth notes."""
+    """Return built-in + saved custom discovered OAuth 2.0 providers, categories & non-OAuth notes."""
     try:
         kk_oauth, _, _ = _import_key_keep_modules()
     except ImportError as exc:
         return {"ok": False, "schema": OAUTH_SCHEMA_VERSION, "error": f"key-keep unavailable: {exc}", "providers": []}
     providers: list[dict[str, Any]] = []
+    seen: set[str] = set()
     for pid in sorted(kk_oauth.OAUTH_PROVIDERS.keys()):
         spec = kk_oauth.OAUTH_PROVIDERS[pid]
         entry = spec.to_dict()
         entry["profile"] = kk_oauth.get_oauth_profile(pid)
         providers.append(entry)
+        seen.add(pid)
+    # Include any custom providers saved via `/t oauth discover <domain> --save`
+    saved_profiles = kk_oauth.load_oauth_profiles()
+    for pid in sorted(saved_profiles.keys()):
+        if pid in seen:
+            continue
+        raw = saved_profiles[pid]
+        if not (raw.get("token_url") or raw.get("authorization_url") or raw.get("device_authorization_url")):
+            continue
+        prof = kk_oauth.get_oauth_profile(pid)
+        avail = raw.get("available_scopes") if isinstance(raw.get("available_scopes"), list) else []
+        providers.append(
+            {
+                "id": pid,
+                "name": str(raw.get("name") or pid),
+                "category": str(raw.get("category") or "custom"),
+                "default_flow": prof["flow"] if prof["flow"] in ("device", "pkce") else "pkce",
+                "device_authorization_url": prof["device_authorization_url"],
+                "authorization_url": prof["authorization_url"],
+                "token_url": prof["token_url"],
+                "default_scopes": list(prof["scopes"]),
+                "available_scopes": avail,
+                "docs_url": str(raw.get("discovered_from") or ""),
+                "notes": str(raw.get("notes") or "Custom / discovered OAuth 2.0 provider."),
+                "profile": prof,
+            }
+        )
+    providers.sort(key=lambda item: str(item["id"]).lower())
     return {
         "ok": True,
         "schema": OAUTH_SCHEMA_VERSION,
@@ -86,6 +115,30 @@ def list_oauth_providers() -> dict[str, Any]:
         "providers": providers,
         "non_oauth_platforms": list(getattr(kk_oauth, "NON_OAUTH_PLATFORMS", ())),
     }
+
+
+def discover_oauth_endpoint(
+    domain_or_url: str,
+    *,
+    provider_id: str = "",
+    save: bool = False,
+    allow_localhost: bool = False,
+) -> dict[str, Any]:
+    """Auto-discover OAuth 2.0 / OIDC endpoints & scopes via `.well-known` (RFC 8414 / OIDC / RFC 9728)."""
+    try:
+        kk_oauth, _, _ = _import_key_keep_modules()
+    except ImportError as exc:
+        return {"ok": False, "schema": OAUTH_SCHEMA_VERSION, "error": f"key-keep unavailable: {exc}"}
+    try:
+        res = kk_oauth.discover_oauth_provider(
+            domain_or_url,
+            provider_id=provider_id,
+            save=save,
+            allow_localhost=allow_localhost,
+        )
+    except (ValueError, kk_oauth.OAuthError) as exc:
+        return {"ok": False, "schema": OAUTH_SCHEMA_VERSION, "error": str(exc)}
+    return {"schema": OAUTH_SCHEMA_VERSION, **res}
 
 
 def get_oauth_provider_config(provider: str) -> dict[str, Any]:
@@ -213,10 +266,11 @@ def _format_oauth_help() -> str:
     return "\n".join(
         [
             "狸 Tanukura · key-keep OAuth 2.0 (RFC 8628 Device Flow & RFC 7636 Loopback PKCE)",
+            "  /t oauth discover <domain|url> [--id <slug>] [--save] [--json]  Auto-discover .well-known OAuth/OIDC endpoints & scopes",
             "  /t oauth login <provider> [--client-id <id>] Run human-approved Device Flow or PKCE (uses saved profile)",
             "      [--flow auto|device|pkce] [--scopes s1 s2 ...] [--no-browser] [--no-clipboard] [--share]",
             "  /t oauth logout <provider> [--json]          Remove a stored OAuth token bundle from the vault",
-            "  /t oauth providers [--json]                  List built-in OAuth 2.0 provider presets (grouped)",
+            "  /t oauth providers [--json]                  List built-in & discovered OAuth 2.0 provider presets",
             "  /t oauth refresh <provider> [--json]         Silently refresh an existing OAuth connection",
             "  /t oauth scopes <provider> [s1 s2 ... | --client-id <id> | --reset]  View or save provider scopes & client_id",
             "  /t oauth status [provider] [--json]          Inspect redacted OAuth vault connections (zero raw tokens)",
@@ -302,8 +356,52 @@ def handle_oauth_subcommand(args: Sequence[str]) -> str:
         return _format_oauth_help()
 
     action = cleaned[0].lower()
-    if action not in ("providers", "status", "login", "refresh", "logout", "scopes"):
+    if action not in ("discover", "login", "logout", "providers", "refresh", "scopes", "status"):
         return f"狸 Unknown `/t oauth` action {cleaned[0]!r}.\n{_format_oauth_help()}"
+
+    if action == "discover":
+        rest = cleaned[1:]
+        if not rest:
+            return "Usage: /t oauth discover <domain|url> [--id <slug>] [--save] [--json]"
+        target = rest[0]
+        prov_id = ""
+        do_save = False
+        allow_loc = False
+        j = 1
+        while j < len(rest):
+            t = rest[j]
+            if t == "--save":
+                do_save = True
+                j += 1
+                continue
+            if t == "--allow-localhost":
+                allow_loc = True
+                j += 1
+                continue
+            if t == "--id" and j + 1 < len(rest):
+                prov_id = rest[j + 1]
+                j += 2
+                continue
+            j += 1
+        res = discover_oauth_endpoint(target, provider_id=prov_id, save=do_save, allow_localhost=allow_loc)
+        if want_json:
+            return json.dumps(res, indent=2)
+        if not res.get("ok"):
+            return f"狸 OAuth discover error: {res.get('error')}"
+        scopes_str = ", ".join(res.get("scopes_supported") or ()) or "(none advertised)"
+        lines = [
+            f"狸 Discovered OAuth 2.0 Provider [{res['provider_id']}] via {res['discovered_from']}:",
+            f"  Issuer:       {res['issuer']}",
+            f"  Auth URL:     {res['authorization_url'] or '(none)'}",
+            f"  Token URL:    {res['token_url'] or '(none)'}",
+            f"  Device URL:   {res['device_authorization_url'] or '(none)'}",
+            f"  Flow / PKCE:  {res['recommended_flow']} · PKCE S256={'yes' if res.get('supports_pkce_s256') else 'no'} · Device={'yes' if res.get('supports_device_flow') else 'no'}",
+            f"  Scopes ({len(res.get('scopes_supported') or [])}): {scopes_str[:220]}",
+            f"  Saved:        {'YES (ready in /t oauth providers & Web Hub GUI)' if res.get('saved') else 'no (re-run with --save to add)'}",
+        ]
+        for syn in res.get("synergies") or []:
+            lines.append(f"  Synergy:      {syn}")
+        return "\n".join(lines)
 
     if action == "providers":
         doc = list_oauth_providers()
@@ -392,6 +490,13 @@ def handle_oauth_subcommand(args: Sequence[str]) -> str:
                 forward_args.extend(["--scopes", *saved_prof["scopes"]])
             if saved_prof.get("flow") and "--flow" not in forward_args:
                 forward_args.extend(["--flow", saved_prof["flow"]])
+            if forward_args[0].lower() not in kk_oauth.OAUTH_PROVIDERS:
+                if saved_prof.get("authorization_url") and "--auth-url" not in forward_args:
+                    forward_args.extend(["--auth-url", saved_prof["authorization_url"]])
+                if saved_prof.get("token_url") and "--token-url" not in forward_args:
+                    forward_args.extend(["--token-url", saved_prof["token_url"]])
+                if saved_prof.get("device_authorization_url") and "--device-url" not in forward_args:
+                    forward_args.extend(["--device-url", saved_prof["device_authorization_url"]])
         except ValueError:
             pass
 
@@ -442,6 +547,7 @@ def handle_oauth_subcommand(args: Sequence[str]) -> str:
 
 __all__ = [
     "OAUTH_SCHEMA_VERSION",
+    "discover_oauth_endpoint",
     "get_oauth_provider_config",
     "get_oauth_status",
     "handle_oauth_subcommand",

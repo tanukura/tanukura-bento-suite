@@ -618,8 +618,73 @@ def write_static_tools_manifest(target_path: Path | None = None) -> Path:
     return target_path
 
 
+def suggest_ecosystem_synergies(description: str = "") -> dict[str, Any]:
+    """Cross-reference a proposed new tool/feature against every Tanukura tool, workflow & surface for practical synergies."""
+    from tanukura_bento.code_puppy.workflows import WORKFLOW_REGISTRY
+
+    raw = (description or "").strip()
+    tokens = {tok for tok in raw.lower().replace("-", " ").replace("_", " ").split() if len(tok) >= 3}
+
+    matched_tools: list[dict[str, Any]] = []
+    for entry in TOOL_MANIFEST_ENTRIES:
+        hay = " ".join([entry.id, entry.name, entry.group, entry.subgroup, entry.summary, entry.when_to_use, *entry.keywords]).lower()
+        hits = sorted(tok for tok in tokens if tok in hay)
+        if hits:
+            matched_tools.append(
+                {
+                    "tool_id": entry.id,
+                    "name": entry.name,
+                    "group": entry.group,
+                    "subgroup": entry.subgroup,
+                    "matched_keywords": hits,
+                    "how_it_connects": entry.when_to_use,
+                    "entry_surface": {
+                        "slash": entry.slash_command,
+                        "cli": entry.cli,
+                        "mcp": entry.mcp_surface,
+                        "http": entry.http_surface,
+                    },
+                }
+            )
+    matched_tools.sort(key=lambda item: (-len(item["matched_keywords"]), item["tool_id"]))
+
+    matched_workflows: list[dict[str, Any]] = []
+    for wf in WORKFLOW_REGISTRY:
+        hay = " ".join([wf.id, wf.title, wf.summary, wf.category, *wf.triggers, *(s.tool for s in wf.steps)]).lower()
+        hits = sorted(tok for tok in tokens if tok in hay)
+        if hits:
+            matched_workflows.append(
+                {
+                    "workflow_id": wf.id,
+                    "title": wf.title,
+                    "matched_keywords": hits,
+                    "summary": wf.summary,
+                }
+            )
+    matched_workflows.sort(key=lambda item: (-len(item["matched_keywords"]), item["workflow_id"]))
+
+    integration_checklist = [
+        {"surface": "Tool Manifest (`MANIFEST.json` / `tool_manifest.py`)", "check": "Register tool in its high-level group + subgroup so agents discover it via `bento://manifest/skim`."},
+        {"surface": "MCP Control Plane (`tanukura-bento` MCP)", "check": "Expose read-only resources/actions or cartridge tools with proper `ToolAnnotations` and `structuredContent`."},
+        {"surface": "Vault & OAuth (`key-keep`)", "check": "Store any credentials/tokens in `KeyringVault` or OAuth 2.0 profiles (`oauth_discover` / `oauth_scopes`) — zero plaintext secrets."},
+        {"surface": "External APIs (`api-atlas`)", "check": "If talking to a third-party HTTP/OIDC/MCP service, scan it with `api-atlas` for drift detection & schema validation."},
+        {"surface": "Workflow Registry (`workflows.py`)", "check": "Add or extend a canonical multi-tool workflow if this chains with other Tanukura tools."},
+        {"surface": "User Surfaces (`/t` CLI + Bento Web Hub `:8760` + `tanukura-tui`)", "check": "Expose `/t` alphabetical completions and a Web Hub GUI or TUI drawer control where human configuration helps."},
+        {"surface": "Integrity & Events (`cipher-crest` / `BentoEventBus`)", "check": "Emit structured events on SQLite WAL `BentoEventBus` or verify downloaded artifacts with streaming SHA-256."},
+    ]
+
+    return {
+        "ok": True,
+        "schema": "tanukura.synergy/v1",
+        "subject": raw or "(general new Tanukura development)",
+        "matched_tools": matched_tools[:10],
+        "matched_workflows": matched_workflows[:6],
+        "integration_checklist": integration_checklist,
+    }
+
+
 def handle_manifest_subcommand(args: Sequence[str]) -> str:
-    """Handle `/t manifest [group|skim|search <q>] [--json]`."""
+    """Handle `/t manifest [group|skim|search <q>|synergy <desc>] [--json]`."""
     tokens = list(args)
     want_json = "--json" in tokens
     cleaned = [t for t in tokens if t != "--json"]
@@ -636,9 +701,28 @@ def handle_manifest_subcommand(args: Sequence[str]) -> str:
                 "  /t manifest <group> [--json]           Filter to one group: "
                 + ", ".join(g.id for g in TOOL_GROUPS)
                 + "\n  /t manifest search <keywords> [--json] Search tools by capability/keyword"
+                + "\n  /t manifest synergy <desc> [--json]    Check cross-tool synergies for a new feature or tool"
             )
         if first == "skim":
             return format_manifest_skim()
+        if first == "synergy":
+            desc = " ".join(cleaned[1:]).strip()
+            syn = suggest_ecosystem_synergies(desc)
+            if want_json:
+                return json.dumps(syn, indent=2, ensure_ascii=False)
+            lines = [f"狸 Tanukura Cross-Tool Synergy Check — {syn['subject']}:"]
+            if syn["matched_tools"]:
+                lines.append("  Existing tools with direct synergy:")
+                for mt in syn["matched_tools"][:6]:
+                    lines.append(f"    - {mt['tool_id']} [{mt['group']}] — {mt['how_it_connects']}")
+            if syn["matched_workflows"]:
+                lines.append("  Related canonical workflows:")
+                for mw in syn["matched_workflows"][:4]:
+                    lines.append(f"    - {mw['workflow_id']}: {mw['title']}")
+            lines.append("  Integration checklist:")
+            for item in syn["integration_checklist"]:
+                lines.append(f"    [ ] {item['surface']}: {item['check']}")
+            return "\n".join(lines)
         if first == "search":
             query = " ".join(cleaned[1:]).strip()
         elif first in TOOL_GROUP_BY_ID:
@@ -669,5 +753,6 @@ __all__ = [
     "export_tool_manifest",
     "format_manifest_skim",
     "handle_manifest_subcommand",
+    "suggest_ecosystem_synergies",
     "write_static_tools_manifest",
 ]

@@ -285,9 +285,10 @@ class TanukuraCompleter(_BaseCompleter):
 
             if subcmd_low == "oauth":
                 for act, desc in (
+                    ("discover", "Auto-discover OAuth 2.0 / OIDC endpoints & scopes via .well-known (RFC 8414 / 9728)"),
                     ("login", "Run human-approved Device Flow or Loopback PKCE and store token in OS vault"),
                     ("logout", "Delete a stored OAuth token bundle from the vault"),
-                    ("providers", "List built-in OAuth 2.0 provider presets (finance, business, dev/AI, gaming, mobile)"),
+                    ("providers", "List built-in & discovered OAuth 2.0 provider presets"),
                     ("refresh", "Silently refresh an existing stored OAuth token"),
                     ("scopes", "View or customize saved OAuth scopes & public client_id for a provider"),
                     ("status", "Show redacted OAuth vault connection metadata (never raw tokens)"),
@@ -308,6 +309,7 @@ class TanukuraCompleter(_BaseCompleter):
                     [
                         ("search", "Search tools across all groups by capability or keyword"),
                         ("skim", "Ultra-compact agent-skimmable overview of all Tanukura tools"),
+                        ("synergy", "Check cross-tool synergies for any proposed new tool or feature"),
                         *[(g.id, g.title) for g in TOOL_GROUPS],
                     ],
                     key=lambda item: item[0].lower(),

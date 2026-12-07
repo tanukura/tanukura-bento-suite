@@ -6,6 +6,7 @@ import {
   KeyRound,
   LogOut,
   Plus,
+  Radar,
   RefreshCw,
   RotateCcw,
   Save,
@@ -54,6 +55,25 @@ export function OAuthTab({ apiJson, flash, copyText, copiedId }: OAuthTabProps) 
   const [draftFlow, setDraftFlow] = useState<'auto' | 'device' | 'pkce'>('pkce')
   const [customScope, setCustomScope] = useState('')
   const [saving, setSaving] = useState(false)
+
+  // Live `.well-known` OAuth Discovery state
+  const [discoverTarget, setDiscoverTarget] = useState('')
+  const [discoverSlug, setDiscoverSlug] = useState('')
+  const [discovering, setDiscovering] = useState(false)
+  const [discovered, setDiscovered] = useState<{
+    provider_id: string
+    name: string
+    discovered_from: string
+    issuer: string
+    authorization_url: string
+    token_url: string
+    device_authorization_url: string
+    recommended_flow: string
+    supports_pkce_s256: boolean
+    supports_device_flow: boolean
+    scopes_supported: string[]
+    saved: boolean
+  } | null>(null)
 
   const loadAll = useCallback(async () => {
     setLoading(true)
@@ -176,6 +196,30 @@ export function OAuthTab({ apiJson, flash, copyText, copiedId }: OAuthTabProps) 
     }
   }
 
+  const runDiscover = async (save: boolean) => {
+    const clean = discoverTarget.trim()
+    if (!clean) return
+    setDiscovering(true)
+    try {
+      const res = await apiJson<NonNullable<typeof discovered>>('/api/hub/oauth/discover', {
+        method: 'POST',
+        body: JSON.stringify({ target: clean, provider_id: discoverSlug.trim(), save }),
+      })
+      setDiscovered(res)
+      if (save) {
+        await loadAll()
+        setSelectedId(res.provider_id)
+        flash(`Discovered & added ${res.name} (${res.scopes_supported.length} scopes) to OAuth providers!`)
+      } else {
+        flash(`Discovered OAuth metadata for ${res.issuer} (${res.scopes_supported.length} scopes).`)
+      }
+    } catch (err) {
+      flash(`Discovery failed: ${err}`)
+    } finally {
+      setDiscovering(false)
+    }
+  }
+
   const loginCmd = useMemo(() => {
     if (!selected) return ''
     const parts = [`/t oauth login ${selected.id}`]
@@ -221,6 +265,81 @@ export function OAuthTab({ apiJson, flash, copyText, copiedId }: OAuthTabProps) 
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh Vault Status
         </button>
+      </div>
+
+      {/* Live OAuth 2.0 / OIDC Auto-Discovery Bar (RFC 8414 / OIDC / RFC 9728) */}
+      <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3.5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-medium text-zinc-200">
+            <Radar className="w-4 h-4 text-cyan-400" />
+            Discover Any OAuth 2.0 / OIDC Provider
+            <Pill tone="cyan">.well-known · RFC 8414 · RFC 9728</Pill>
+          </div>
+          <span className="text-[11px] text-zinc-500">
+            Also available via <span className="font-mono text-cyan-300">/t oauth discover &lt;domain&gt; --save</span> &amp; MCP
+          </span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <input
+            value={discoverTarget}
+            onChange={(e) => setDiscoverTarget(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                runDiscover(false)
+              }
+            }}
+            placeholder="Domain or issuer URL (e.g. accounts.google.com, huggingface.co, gitlab.com, auth.example.com)"
+            className="flex-1 min-w-[260px] rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs font-mono text-zinc-100 placeholder:text-zinc-500"
+          />
+          <input
+            value={discoverSlug}
+            onChange={(e) => setDiscoverSlug(e.target.value)}
+            placeholder="Optional ID slug"
+            className="w-40 rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs font-mono text-zinc-100 placeholder:text-zinc-500"
+          />
+          <button
+            type="button"
+            disabled={discovering || !discoverTarget.trim()}
+            onClick={() => runDiscover(false)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs border border-cyan-500/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50 cursor-pointer"
+          >
+            <Radar className={`w-3.5 h-3.5 ${discovering ? 'animate-spin' : ''}`} /> Discover
+          </button>
+          <button
+            type="button"
+            disabled={discovering || !discoverTarget.trim()}
+            onClick={() => runDiscover(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-cyan-500 text-zinc-950 hover:bg-cyan-400 disabled:opacity-50 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" /> Discover &amp; Add
+          </button>
+        </div>
+        {discovered && (
+          <div className="rounded-lg border border-cyan-500/30 bg-zinc-950/80 p-3 text-xs space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-zinc-100">{discovered.name}</span>
+                <Pill tone="cyan">{discovered.provider_id}</Pill>
+                {discovered.supports_pkce_s256 && <Pill tone="emerald">PKCE S256</Pill>}
+                {discovered.supports_device_flow && <Pill tone="amber">Device Flow</Pill>}
+                {discovered.saved && <Pill tone="emerald">Saved</Pill>}
+              </div>
+              <span className="text-[11px] font-mono text-zinc-500 truncate max-w-[360px]">{discovered.discovered_from}</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px] font-mono text-zinc-400">
+              <div className="truncate">auth: {discovered.authorization_url || '—'}</div>
+              <div className="truncate">token: {discovered.token_url || '—'}</div>
+            </div>
+            <div className="text-[11px] text-zinc-400">
+              Advertised scopes ({discovered.scopes_supported.length}):{' '}
+              <span className="font-mono text-zinc-300">
+                {discovered.scopes_supported.slice(0, 10).join(', ') || '(none advertised)'}
+                {discovered.scopes_supported.length > 10 ? ` +${discovered.scopes_supported.length - 10} more` : ''}
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Filter pills + search */}

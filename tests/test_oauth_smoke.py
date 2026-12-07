@@ -167,7 +167,7 @@ def test_slash_oauth_completer_and_bento_cli_entrypoints(tmp_path: Path, monkeyp
 
     assert "oauth" in _complete("/t oa")
     acts = _complete("/t oauth ")
-    assert acts == ["login", "logout", "providers", "refresh", "scopes", "status"]
+    assert acts == ["discover", "login", "logout", "providers", "refresh", "scopes", "status"]
     provs = _complete("/t oauth login gi")
     assert provs == ["github", "gitlab"]
     assert "stripe" in _complete("/t oauth scopes st")
@@ -397,6 +397,140 @@ def test_oauth_business_finance_providers_and_scope_configurator_api(
     assert r_reset.status_code == 200
     assert r_reset.json()["profile"]["scopes"] == ["read_only"]
     assert r_reset.json()["profile"]["customized"] is False
+
+
+def test_oauth_discover_rfc8414_rfc9728_mcp_and_synergy_check(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`.well-known` OAuth discovery (OIDC + RFC 9728) works end-to-end across CLI, Hub HTTP, and MCP, plus synergy_check."""
+    monkeypatch.setenv("BENTO_HOME", str(tmp_path / "bento_home"))
+    monkeypatch.setenv("TANUKURA_BENTO_HOME", str(tmp_path / "bento_home"))
+    monkeypatch.setenv("BENTO_TOKEN", "discover-test-cap-token-0123456789")
+
+    class _WellKnownServer:
+        def __init__(self) -> None:
+            outer = self
+
+            class _Handler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                    return
+
+                def do_GET(self) -> None:  # noqa: N802
+                    base = f"http://127.0.0.1:{outer.port}"
+                    if self.path == "/.well-known/oauth-protected-resource":
+                        body = json.dumps(
+                            {
+                                "resource": base,
+                                "authorization_servers": [f"{base}/authz"],
+                                "scopes_supported": ["openid", "profile", "ledger:read", "ledger:write"],
+                            }
+                        ).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    if self.path == "/authz/.well-known/openid-configuration":
+                        body = json.dumps(
+                            {
+                                "issuer": f"{base}/authz",
+                                "authorization_endpoint": f"{base}/authz/authorize",
+                                "token_endpoint": f"{base}/authz/token",
+                                "device_authorization_endpoint": f"{base}/authz/device",
+                                "code_challenge_methods_supported": ["S256"],
+                                "grant_types_supported": ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"],
+                                "scopes_supported": ["openid", "profile", "ledger:read", "ledger:write"],
+                            }
+                        ).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    self.send_response(404)
+                    self.end_headers()
+
+            self._server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+            self.port = int(self._server.server_address[1])
+            self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+
+        def __enter__(self) -> Self:
+            self._thread.start()
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._thread.join(timeout=3.0)
+
+    with _WellKnownServer() as srv:
+        target_url = f"http://127.0.0.1:{srv.port}"
+
+        # 1. `/t oauth discover` follows RFC 9728 -> OIDC metadata & saves custom provider
+        disc_raw = handle_tanukura_command(
+            ["oauth", "discover", target_url, "--id", "acme-bank", "--save", "--allow-localhost", "--json"],
+            puppy_home=tmp_path / ".puppy",
+        )
+        disc = json.loads(disc_raw)
+        assert disc["ok"] is True
+        assert disc["provider_id"] == "acme-bank"
+        assert disc["supports_pkce_s256"] is True
+        assert disc["supports_device_flow"] is True
+        assert disc["default_scopes"] == ["openid", "profile"]
+        assert disc["saved"] is True
+
+        # Saved discovered provider immediately shows up in `list_oauth_providers()`
+        all_provs = list_oauth_providers()
+        assert any(p["id"] == "acme-bank" and p["category"] == "custom" for p in all_provs["providers"])
+
+        # 2. MCP `tanukura_bento_loadout` exposes `oauth_discover`, `oauth_scopes`, and `synergy_check`
+        mcp = BentoMCPDispatcher(puppy_home=tmp_path / ".puppy", control_plane_only=True)
+        mcp_disc, _ = mcp.call_mcp_tool(
+            "tanukura_bento_loadout",
+            {"action": "oauth_discover", "target": target_url, "provider_id": "acme-mcp", "save": True, "allow_localhost": True},
+        )
+        assert mcp_disc["isError"] is False
+        assert mcp_disc["structuredContent"]["provider_id"] == "acme-mcp"
+        assert mcp_disc["structuredContent"]["saved"] is True
+
+        mcp_scopes, _ = mcp.call_mcp_tool(
+            "tanukura_bento_loadout",
+            {"action": "oauth_scopes", "target": "acme-mcp", "scopes": ["openid", "ledger:read"]},
+        )
+        assert mcp_scopes["isError"] is False
+        assert mcp_scopes["structuredContent"]["profile"]["scopes"] == ["openid", "ledger:read"]
+
+        # 3. Hub HTTP `POST /api/hub/oauth/discover` enforces AP-SEC-002 and works with token
+        app = create_hub_app(register_bento=False)
+        client = TestClient(app, base_url="http://127.0.0.1:8760")
+        assert client.post("/api/hub/oauth/discover", json={"target": target_url}).status_code == 403
+        r_ok = client.post(
+            "/api/hub/oauth/discover",
+            headers={"X-Bento-Token": "discover-test-cap-token-0123456789"},
+            json={"target": target_url, "allow_localhost": True},
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.json()["supports_pkce_s256"] is True
+
+        # 4. Cross-tool Synergy Check works via MCP, `/t manifest synergy`, and `workflow_next`
+        syn_res, _ = mcp.call_mcp_tool(
+            "tanukura_bento_loadout",
+            {"action": "synergy_check", "target": "external banking oauth api scanner"},
+        )
+        assert syn_res["isError"] is False
+        syn_tools = {t["tool_id"] for t in syn_res["structuredContent"]["matched_tools"]}
+        assert "key-keep" in syn_tools or "api-atlas" in syn_tools
+        assert len(syn_res["structuredContent"]["integration_checklist"]) >= 5
+
+        wf_res, _ = mcp.call_mcp_tool(
+            "tanukura_bento_loadout",
+            {"action": "workflow_next", "target": "build a new tool synergy"},
+        )
+        assert wf_res["isError"] is False
+        assert wf_res["structuredContent"]["recommendation"]["workflow_id"] == "ecosystem-synergy-review"
 
 
 @pytest.mark.skipif(
