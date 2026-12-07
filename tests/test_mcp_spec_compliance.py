@@ -150,7 +150,7 @@ def test_mcp_2025_06_18_initialize_annotations_structured_content_templates_comp
         }
     )
     assert comp_prov is not None
-    assert comp_prov["result"]["completion"]["values"] == ["github"]
+    assert comp_prov["result"]["completion"]["values"] == ["github", "gitlab"]
 
     comp_prompt, _ = disp.handle_jsonrpc_message(
         {

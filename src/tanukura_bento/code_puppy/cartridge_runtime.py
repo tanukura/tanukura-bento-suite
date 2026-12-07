@@ -34,8 +34,10 @@ from tanukura_tui.cartridge import (
     builtin_dsf_v41_gb10,
     builtin_easel_comfyui,
     builtin_forma_forge,
+    builtin_samurai_katana,
 )
 from tanukura_tui.console_deck import ConsoleDeckState
+from tanukura_tui.rom_genie import LLM_HOST_ENDPOINTS
 
 from tanukura_bento.code_puppy.catalog import get_puppy_runtime_state_dir
 from tanukura_bento.code_puppy.telemetry import _api_root, _tensor_toml_candidates
@@ -93,19 +95,51 @@ def cartridges_dir() -> Path:
     return get_puppy_runtime_state_dir() / "tanukura" / "cartridges"
 
 
+def _backfill_builtin_cheat_settings(lib: CartridgeLibrary, built: CartridgeSpec) -> None:
+    """Safely seed missing default template settings onto existing built-in Cheat Codes without clobbering edits."""
+    existing = lib.get(built.cart_id)
+    if existing is None:
+        try:
+            lib.save(built)
+        except OSError:
+            pass
+        return
+    if built.application == "comfyui":
+        return
+    by_code = {c.code: c for c in built.cheat_codes}
+    changed = False
+    updated_spec = existing
+    for cur in existing.cheat_codes:
+        ref = by_code.get(cur.code)
+        if ref is None:
+            continue
+        cur_s = cur.settings_dict()
+        missing = {k: v for k, v in ref.settings if k not in cur_s}
+        if missing:
+            updated_spec = updated_spec.with_updated_cheat(cur.with_settings(missing), activate=False)
+            changed = True
+    if changed:
+        try:
+            lib.save(updated_spec)
+        except OSError:
+            pass
+
+
 def shared_cartridge_library() -> CartridgeLibrary:
     """Singleton `CartridgeLibrary` shared by the `TTS` Console Deck, `TENSOR` callout, and `EMULATOR` tab."""
     global _LIBRARY  # noqa: PLW0603
     with _LIB_LOCK:
         if _LIBRARY is None:
             lib = CartridgeLibrary(cartridges_dir())
-            # Seed built-in application & cluster cartridges once into the live user library if absent.
-            for built in (builtin_dsf_v41_gb10(), builtin_easel_comfyui(), builtin_forma_forge()):
-                if lib.get(built.cart_id) is None:
-                    try:
-                        lib.save(built)
-                    except OSError:
-                        pass
+            # Seed built-in application & cluster cartridges once into the live user library if absent,
+            # and gently backfill newly added default template settings on existing built-in cheats.
+            for built in (
+                builtin_samurai_katana(),
+                builtin_dsf_v41_gb10(),
+                builtin_easel_comfyui(),
+                builtin_forma_forge(),
+            ):
+                _backfill_builtin_cheat_settings(lib, built)
             _LIBRARY = lib
         return _LIBRARY
 
@@ -206,45 +240,182 @@ def _probe_endpoint(endpoint: str, *, engine: str = "", timeout: float = 0.9) ->
     return ok
 
 
+def _endpoint_for_host(spec: CartridgeSpec, host: str) -> str:
+    """Resolve the OpenAI-compatible inference endpoint for a logical VRAM host (`spire-gpu`, `spark-a`, `spark-b`, `spark-tp2`)."""
+    h = (host or "").strip().lower()
+    if not h:
+        return ""
+    for role in spec.roles:
+        if (role.target or "").strip().lower() == h and role.endpoint:
+            return role.endpoint.strip()
+    raw = _load_tensor_toml_raw()
+    targets = raw.get("targets") if isinstance(raw.get("targets"), dict) else {}
+    entry = targets.get(h) if isinstance(targets, dict) else None
+    if isinstance(entry, dict):
+        ep = str(entry.get("endpoint") or "").strip()
+        if ep:
+            return ep
+    return LLM_HOST_ENDPOINTS.get(h, "")
+
+
 def cartridge_code_puppy_target(spec: CartridgeSpec) -> tuple[str, str]:
     """Return `(model_name, base_url)` Code Puppy should route requests to for `spec`.
 
+    Honors the active ROM Genie Cheat Code's `primary_model`, `primary_host`, and `placement.mode`
+    when configured, falling back to the cartridge's Bridge (`3-tier-hybrid`) or primary role.
     Always uses `openai-chat:` (`OpenAIChatModel` -> `POST /v1/chat/completions`) because local
     inference servers (tanukura-tensor Bridge, LM Studio, TensorFold, vLLM) serve Chat Completions
     rather than OpenAI's `/v1/responses` endpoint (`openai:`).
     """
+    cheat = spec.active_cheat
+    cheat_settings = cheat.settings_dict() if cheat is not None else {}
+
     if spec.workflow == "3-tier-hybrid":
-        model_id = (spec.router.bridge_model_id or "tanukura-tensor").strip()
-        return f"openai-chat:{model_id}", (spec.router.bridge_endpoint or "http://127.0.0.1:8766/v1").strip()
+        mode = cheat.placement.mode if cheat is not None else "hybrid-5060ti-sparks"
+        if mode == "hybrid-5060ti-sparks":
+            model_id = (spec.router.bridge_model_id or "tanukura-tensor").strip()
+            return f"openai-chat:{model_id}", (spec.router.bridge_endpoint or "http://127.0.0.1:8766/v1").strip()
+
+    if cheat is not None and spec.application != "comfyui":
+        if cheat.placement.mode == "hybrid-5060ti-sparks" and spec.router.bridge_endpoint:
+            model_id = (spec.router.bridge_model_id or "tanukura-tensor").strip()
+            return f"openai-chat:{model_id}", spec.router.bridge_endpoint.strip()
+        prim_model = cheat_settings.get("primary_model", "").strip()
+        prim_host = cheat_settings.get("primary_host", "").strip().lower()
+        if prim_model or prim_host:
+            fallback_role = spec.roles[0] if spec.roles else None
+            model_id = prim_model or (fallback_role.model if fallback_role is not None else "")
+            host = prim_host or cheat.placement.diffusion_host
+            endpoint = (
+                _endpoint_for_host(spec, host)
+                or (cheat.agent_interface.api_base if cheat.agent_interface.protocol == "openai-http" else "")
+                or (fallback_role.endpoint if fallback_role is not None else "")
+            )
+            if model_id:
+                return f"openai-chat:{model_id}", endpoint
+
     primary = spec.roles[0] if spec.roles else None
     if primary is not None and primary.model:
         return f"openai-chat:{primary.model}", primary.endpoint
     return "", ""
 
 
-def _cartridge_model_custom_params(spec: CartridgeSpec) -> dict[str, object]:
-    """Derive Code Puppy `custom_params` (e.g. `chat_template_kwargs.enable_thinking`) from cart + active cheat."""
-    if spec.workflow == "3-tier-hybrid" or not spec.roles:
-        return {}
-    primary = spec.roles[0]
-    eng = (primary.engine or "").strip().lower()
-    if eng not in ("tensorfold", "vllm"):
-        return {}
+_VALID_REASONING_EFFORTS: frozenset[str] = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+
+
+def _cartridge_model_settings(spec: CartridgeSpec) -> tuple[dict[str, object], set[str]]:
+    """Derive strict `ModelSettingsForm`-compatible settings & clear-keys from cart + active ROM Genie Cheat Code."""
+    if spec.application == "comfyui":
+        return {}, set()
+
     cheat = spec.active_cheat
     cheat_settings = cheat.settings_dict() if cheat is not None else {}
+    primary = spec.roles[0] if spec.roles else None
+    eng = (primary.engine or "").strip().lower() if primary is not None else ""
+
+    updates: dict[str, object] = {}
+    clear_keys: set[str] = set()
+    custom_params: dict[str, object] = {}
+
+    # 1. Thinking toggle -> chat_template_kwargs.enable_thinking / thinking (works on TensorFold, vLLM, llama.cpp, LM Studio)
     raw_think = cheat_settings.get("enable_thinking")
-    if raw_think is not None:
-        thinking = str(raw_think).strip().lower() in ("1", "true", "yes", "on")
-    else:
+    if raw_think is not None and raw_think.strip() != "":
+        thinking = raw_think.strip().lower() in ("1", "true", "yes", "on")
+        custom_params["chat_template_kwargs.enable_thinking"] = thinking
+        custom_params["chat_template_kwargs.thinking"] = thinking
+    elif spec.workflow != "3-tier-hybrid" and primary is not None and eng in ("tensorfold", "vllm"):
         extras = dict(primary.extra_params)
         if "enable_thinking" in extras:
             thinking = str(extras["enable_thinking"]).strip().lower() in ("1", "true", "yes", "on")
         else:
             thinking = bool(primary.thinking)
-    return {
-        "chat_template_kwargs.enable_thinking": thinking,
-        "chat_template_kwargs.thinking": thinking,
-    }
+        custom_params["chat_template_kwargs.enable_thinking"] = thinking
+        custom_params["chat_template_kwargs.thinking"] = thinking
+
+    # 2. Reasoning effort
+    raw_effort = cheat_settings.get("reasoning_effort", "").strip().lower()
+    if raw_effort == "auto":
+        clear_keys.add("openai_reasoning_effort")
+    elif raw_effort in _VALID_REASONING_EFFORTS:
+        updates["openai_reasoning_effort"] = raw_effort
+        custom_params["reasoning_effort"] = raw_effort
+
+    # 3. Max tokens (strict int > 0)
+    raw_max = cheat_settings.get("max_tokens", "").strip().lower()
+    if raw_max == "auto":
+        clear_keys.add("max_tokens")
+    elif raw_max.isdigit() and int(raw_max) > 0:
+        updates["max_tokens"] = int(raw_max)
+
+    # 4. Temperature (strict float 0.0..2.0)
+    raw_temp = cheat_settings.get("temperature", "").strip().lower()
+    if raw_temp == "auto":
+        clear_keys.add("temperature")
+    elif raw_temp:
+        try:
+            temp_val = float(raw_temp)
+            if 0.0 <= temp_val <= 2.0:
+                updates["temperature"] = temp_val
+        except ValueError:
+            pass
+
+    # 5. Top-p (strict float (0.0, 1.0])
+    raw_top_p = cheat_settings.get("top_p", "").strip().lower()
+    if raw_top_p == "auto":
+        clear_keys.add("top_p")
+    elif raw_top_p:
+        try:
+            top_p_val = float(raw_top_p)
+            if 0.0 < top_p_val <= 1.0:
+                updates["top_p"] = top_p_val
+        except ValueError:
+            pass
+
+    if custom_params:
+        updates["custom_params"] = custom_params
+    return updates, clear_keys
+
+
+def _cartridge_model_custom_params(spec: CartridgeSpec) -> dict[str, object]:
+    """Derive Code Puppy `custom_params` (e.g. `chat_template_kwargs.enable_thinking`) from cart + active cheat."""
+    updates, _ = _cartridge_model_settings(spec)
+    cp = updates.get("custom_params")
+    return dict(cp) if isinstance(cp, dict) else {}
+
+
+def _merge_model_settings_dict(
+    existing: object,
+    base_url: str,
+    model_settings: dict[str, object] | None,
+    custom_params: dict[str, object] | None,
+    clear_keys: set[str] | None,
+) -> dict[str, object]:
+    merged = dict(existing) if isinstance(existing, dict) else {}
+    if base_url:
+        merged["base_url"] = base_url
+    for k in clear_keys or ():
+        merged.pop(k, None)
+        if k == "openai_reasoning_effort" and isinstance(merged.get("custom_params"), dict):
+            cp_clean = dict(merged["custom_params"])
+            cp_clean.pop("reasoning_effort", None)
+            if cp_clean:
+                merged["custom_params"] = cp_clean
+            else:
+                merged.pop("custom_params", None)
+    combined_cp: dict[str, object] = {}
+    if isinstance(merged.get("custom_params"), dict):
+        combined_cp.update(merged["custom_params"])
+    if model_settings:
+        for k, v in model_settings.items():
+            if k == "custom_params" and isinstance(v, dict):
+                combined_cp.update(v)
+            else:
+                merged[k] = v
+    if custom_params:
+        combined_cp.update(custom_params)
+    if combined_cp:
+        merged["custom_params"] = combined_cp
+    return merged
 
 
 def _register_model_in_config_db(
@@ -252,29 +423,25 @@ def _register_model_in_config_db(
     base_url: str,
     *,
     custom_params: dict[str, object] | None = None,
+    model_settings: dict[str, object] | None = None,
+    clear_keys: set[str] | None = None,
     db_path: Path | None = None,
 ) -> bool:
-    """Ensure `model_name`, `base_url`, and optional `custom_params` exist in Code Puppy's `config.db`."""
+    """Ensure `model_name`, `base_url`, and active Cheat Code model settings exist in Code Puppy's `config.db`."""
     if not model_name:
         return False
     path = db_path if db_path is not None else (Path.home() / ".code_puppy" / "config.db")
     if not path.is_file():
         return False
+    has_updates = bool(base_url or custom_params or model_settings or clear_keys)
     try:
         from pydantic_ai_pax.config.settings_store import SettingsStore
 
         store = SettingsStore(path)
         store.add_model(name=model_name)
-        if base_url or custom_params:
+        if has_updates:
             existing = store.model_settings(model_name) or {}
-            merged = dict(existing) if isinstance(existing, dict) else {}
-            if base_url:
-                merged["base_url"] = base_url
-            if custom_params:
-                cur_cp = merged.get("custom_params")
-                cp_merged = dict(cur_cp) if isinstance(cur_cp, dict) else {}
-                cp_merged.update(custom_params)
-                merged["custom_params"] = cp_merged
+            merged = _merge_model_settings_dict(existing, base_url, model_settings, custom_params, clear_keys)
             store.save_model_settings(model_name, merged)
         return True
     except Exception:  # noqa: BLE001 - fallback when pydantic_ai_pax isn't in this venv
@@ -282,21 +449,13 @@ def _register_model_in_config_db(
     try:
         with sqlite3.connect(path, timeout=2.0) as con:
             con.execute("INSERT OR IGNORE INTO models (name) VALUES (?)", (model_name,))
-            if base_url or custom_params:
+            if has_updates:
                 row = con.execute(
                     "SELECT settings_json FROM model_settings WHERE model = ?",
                     (model_name,),
                 ).fetchone()
-                merged = json.loads(row[0]) if (row and row[0]) else {}
-                if not isinstance(merged, dict):
-                    merged = {}
-                if base_url:
-                    merged["base_url"] = base_url
-                if custom_params:
-                    cur_cp = merged.get("custom_params")
-                    cp_merged = dict(cur_cp) if isinstance(cur_cp, dict) else {}
-                    cp_merged.update(custom_params)
-                    merged["custom_params"] = cp_merged
+                existing = json.loads(row[0]) if (row and row[0]) else {}
+                merged = _merge_model_settings_dict(existing, base_url, model_settings, custom_params, clear_keys)
                 con.execute(
                     "INSERT INTO model_settings (model, settings_json) VALUES (?, ?) "
                     "ON CONFLICT(model) DO UPDATE SET settings_json = excluded.settings_json",
@@ -309,12 +468,18 @@ def _register_model_in_config_db(
 
 
 def activate_cartridge_in_code_puppy(spec: CartridgeSpec, *, db_path: Path | None = None) -> tuple[bool, str]:
-    """Register the cartridge's endpoint + model settings in Code Puppy and switch the live session's active model."""
+    """Register the cartridge's endpoint + full ROM Genie Cheat Code model settings in Code Puppy and activate."""
     model_name, base_url = cartridge_code_puppy_target(spec)
     if not model_name:
         return False, ""
-    custom_params = _cartridge_model_custom_params(spec)
-    _register_model_in_config_db(model_name, base_url, custom_params=custom_params, db_path=db_path)
+    model_settings, clear_keys = _cartridge_model_settings(spec)
+    _register_model_in_config_db(
+        model_name,
+        base_url,
+        model_settings=model_settings,
+        clear_keys=clear_keys,
+        db_path=db_path,
+    )
     switched = False
     try:
         from tanukura_bento.code_puppy.pax_plugin import dispatch_host_input
@@ -323,6 +488,57 @@ def activate_cartridge_in_code_puppy(spec: CartridgeSpec, *, db_path: Path | Non
     except Exception:  # noqa: BLE001
         switched = False
     return switched, model_name
+
+
+def _effective_role_for_cheat(role: CartridgeRole, spec: CartridgeSpec) -> CartridgeRole:
+    """Overlay active ROM Genie Cheat Code model/context/concurrency/batch overrides onto a `CartridgeRole`."""
+    cheat = spec.active_cheat
+    if cheat is None or spec.application == "comfyui":
+        return role
+    s = cheat.settings_dict()
+    if not s:
+        return role
+
+    prim_host = s.get("primary_host", "").strip().lower()
+    sec_host = s.get("secondary_host", "").strip().lower()
+    role_target = (role.target or "").strip().lower()
+    is_primary = (spec.roles and role == spec.roles[0]) or (prim_host and role_target == prim_host)
+    is_secondary = (len(spec.roles) > 1 and role == spec.roles[1]) or (sec_host and role_target == sec_host)
+
+    updates: dict[str, object] = dict(role.__dict__)
+    extras = dict(role.extra_params)
+
+    if is_primary and s.get("primary_model"):
+        updates["model"] = s["primary_model"].strip()
+    elif is_secondary and s.get("secondary_model"):
+        updates["model"] = s["secondary_model"].strip()
+
+    if is_primary or (role.engine or "").strip().lower() == "lmstudio":
+        raw_ctx = s.get("context_length", "").strip()
+        if raw_ctx.isdigit() and int(raw_ctx) >= 4096:
+            # Never force 128k context onto a 16GB RTX 5060 Ti executor when hybrid; only apply <=32k unless single-host
+            ctx_val = int(raw_ctx)
+            if (role.engine or "").strip().lower() == "lmstudio" and spec.workflow == "3-tier-hybrid":
+                ctx_val = min(ctx_val, 32768)
+            updates["context_length"] = ctx_val
+        raw_max = s.get("max_tokens", "").strip()
+        if raw_max.isdigit() and int(raw_max) > 0:
+            updates["max_tokens"] = int(raw_max)
+        raw_par = s.get("concurrency", "").strip()
+        if raw_par.isdigit() and int(raw_par) >= 1:
+            updates["concurrency"] = int(raw_par)
+        raw_think = s.get("enable_thinking", "").strip().lower()
+        if raw_think in ("true", "false", "1", "0", "on", "off"):
+            updates["thinking"] = raw_think in ("true", "1", "on")
+        raw_struct = s.get("structured_output", "").strip().lower()
+        if raw_struct in ("true", "false", "1", "0", "on", "off"):
+            updates["structured_output"] = raw_struct in ("true", "1", "on")
+        raw_batch = s.get("eval_batch_size", "").strip()
+        if raw_batch and raw_batch != "auto":
+            extras["eval_batch_size"] = raw_batch
+
+    updates["extra_params"] = tuple(extras.items())
+    return CartridgeRole(**updates)  # type: ignore[arg-type]
 
 
 def _tensor_repo_dir() -> Path | None:
@@ -578,7 +794,7 @@ def _ensure_lmstudio_model(
     """Load (or optimally tune-reload) `role.model` in LM Studio with `--gpu max`, `--parallel`, and `--context-length`."""
     creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     lms = _find_lms_exe()
-    target_ctx = max(16384, int(role.context_length or 16384))
+    target_ctx = max(4096, int(role.context_length or 16384))
     target_par = max(1, int(role.concurrency or 1))
 
     if lms:
@@ -1097,6 +1313,7 @@ def _served_models_for_host(spec: CartridgeSpec, host: str) -> tuple[str, ...]:
     """Return cached live served LLM model IDs on endpoints backing `host` (never blocks TUI)."""
     now = time.monotonic()
     served_all: list[str] = []
+    endpoints_to_check: list[tuple[str, str]] = []
     for role in spec.roles:
         eng = (role.engine or "").strip().lower()
         if eng not in ("tensorfold", "vllm", "lmstudio") or not role.endpoint:
@@ -1107,15 +1324,23 @@ def _served_models_for_host(spec: CartridgeSpec, host: str) -> tuple[str, ...]:
             or (target == "spark-tp2" and host in ("spark-a", "spark-b"))
             or (not target and host == "spire-gpu" and eng == "lmstudio")
         )
-        if not matches_host:
-            continue
-        key = (role.endpoint.strip(), eng)
+        if matches_host:
+            pair = (role.endpoint.strip(), eng)
+            if pair not in endpoints_to_check:
+                endpoints_to_check.append(pair)
+    if not endpoints_to_check and spec.application != "comfyui":
+        ep = _endpoint_for_host(spec, host)
+        if ep:
+            eng = "lmstudio" if host == "spire-gpu" else "tensorfold"
+            endpoints_to_check.append((ep, eng))
+    for ep, eng in endpoints_to_check:
+        key = (ep, eng)
         with _HOST_CACHE_LOCK:
             cached = _SERVED_CACHE.get(key)
         if cached is not None and (now - cached[0]) <= _SERVED_CACHE_TTL_S:
             ok, models = cached[1], cached[2]
         else:
-            ok, found = _probe_served_models(role.endpoint, engine=eng, timeout=0.6)
+            ok, found = _probe_served_models(ep, engine=eng, timeout=0.6)
             models = tuple(found)
             with _HOST_CACHE_LOCK:
                 _SERVED_CACHE[key] = (now, ok, models)
@@ -1434,6 +1659,7 @@ def preboot_provision_role(
     if not role.endpoint:
         return False, "no endpoint configured"
 
+    role = _effective_role_for_cheat(role, spec)
     eng = role.engine.strip().lower()
 
     def _status(msg: str) -> None:
@@ -1482,19 +1708,16 @@ def preboot_provision_role(
         if eng == "lmstudio":
             loaded = _find_lms_entry(role.model, _lms_loaded_models())
             want_par = max(1, int(role.concurrency or 1))
-            if (
-                loaded is not None
-                and str(loaded.get("status") or "").lower() == "idle"
-                and int(loaded.get("parallel") or want_par) != want_par
-            ):
-                # Preserve at least the currently loaded context length (capped at 32k) while tightening parallel!
-                cur_ctx = int(loaded.get("contextLength") or 0)
-                eff_ctx = max(int(role.context_length or 16384), min(cur_ctx, 32768))
-                tuned_role = CartridgeRole(**{**role.__dict__, "context_length": eff_ctx})
-                _status(f"PRE-BOOT · tuning {role.model} (par {want_par} · ctx {eff_ctx // 1024}k)…")
-                ok_tune, note_tune = _ensure_lmstudio_model(tuned_role, reload_if_loaded=True)
-                if ok_tune:
-                    return True, note_tune
+            want_ctx = max(4096, int(role.context_length or 16384))
+            if loaded is not None and str(loaded.get("status") or "").lower() == "idle":
+                cur_par = int(loaded.get("parallel") or want_par)
+                cur_ctx = int(loaded.get("contextLength") or want_ctx)
+                if cur_par != want_par or cur_ctx != want_ctx:
+                    tuned_role = CartridgeRole(**{**role.__dict__, "context_length": want_ctx, "concurrency": want_par})
+                    _status(f"PRE-BOOT · tuning {role.model} (par {want_par} · ctx {want_ctx // 1024}k)…")
+                    ok_tune, note_tune = _ensure_lmstudio_model(tuned_role, reload_if_loaded=True)
+                    if ok_tune:
+                        return True, note_tune
         return True, "already warm"
 
     if eng == "lmstudio":
@@ -1666,22 +1889,41 @@ def hotswap_cheat_code_async(spec: CartridgeSpec, cheat: CheatCode, deck: Consol
                         if easel_role == "worker" or "8189" in role.endpoint:
                             _free_comfyui_vram(role.endpoint)
             staged = stage_active_cheat_code(spec, cheat)
+            active_spec = spec.with_active_cheat(cheat.code)
             if spec.application != "comfyui":
-                activate_cartridge_in_code_puppy(spec.with_active_cheat(cheat.code))
+                activate_cartridge_in_code_puppy(active_spec)
+                # If a local LM Studio role is idle and Cheat Code changed its context/parallel, tune it live!
+                for role in active_spec.roles:
+                    if (role.engine or "").strip().lower() == "lmstudio" and role.endpoint:
+                        eff_role = _effective_role_for_cheat(role, active_spec)
+                        loaded = _find_lms_entry(eff_role.model, _lms_loaded_models())
+                        if loaded is not None and str(loaded.get("status") or "").lower() == "idle":
+                            want_par = max(1, int(eff_role.concurrency or 1))
+                            want_ctx = max(4096, int(eff_role.context_length or 16384))
+                            cur_par = int(loaded.get("parallel") or want_par)
+                            cur_ctx = int(loaded.get("contextLength") or want_ctx)
+                            if cur_par != want_par or cur_ctx != want_ctx:
+                                _ensure_lmstudio_model(eff_role, reload_if_loaded=True)
             raw_warns = staged.get("warnings")
             deck.host_warnings = tuple(str(w) for w in raw_warns) if isinstance(raw_warns, list) else ()
             present = int(staged.get("models_present") or 0)
             total = int(staged.get("models_total") or 0)
+            params_tag = cheat.llm_params_summary() if spec.application != "comfyui" else ""
+            params_part = f" · {params_tag}" if params_tag else ""
             if deck.host_warnings:
                 deck.set_boot_result(True, "warn", f"HOT-SWAP {cheat.code} · {deck.host_warnings[0]}")
             elif total > 0:
                 deck.set_boot_result(
                     True,
                     "ok",
-                    f"HOT-SWAP ✓ {cheat.code} · {cheat.name} [{cheat.placement.label}] ({present}/{total} models)",
+                    f"HOT-SWAP ✓ {cheat.code} · {cheat.name} [{cheat.placement.label}]{params_part} ({present}/{total} models)",
                 )
             else:
-                deck.set_boot_result(True, "ok", f"HOT-SWAP ✓ {cheat.code} · {cheat.name} [{cheat.placement.label}]")
+                deck.set_boot_result(
+                    True,
+                    "ok",
+                    f"HOT-SWAP ✓ {cheat.code} · {cheat.name} [{cheat.placement.label}]{params_part}",
+                )
 
     threading.Thread(target=_worker, name="tanukura-cheat-swap", daemon=True).start()
 

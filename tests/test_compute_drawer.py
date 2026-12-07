@@ -569,3 +569,103 @@ def test_audit_matches_anima_revision_variants_nested_dirs_and_extra_model_paths
 
     present, total, missing = verify_cheat_code_models(anima, comfyui_dir=comfy_dir, vault_roots=[vault])
     assert (present, total, missing) == (3, 4, ["anima-turbo-lora-v0.2.safetensors"])
+
+
+def test_rom_genie_cheat_params_route_hosts_and_persist_to_code_puppy_config_db(tmp_path) -> None:
+    """ROM Genie Cheat Code params route hosts/models, write strict `config.db` settings, and backfill safely."""
+    import json
+    import sqlite3
+
+    from tanukura_tui.cartridge import CartridgeLibrary, builtin_dsf_v41_gb10
+    from tanukura_tui.rom_genie import placement_preset
+
+    from tanukura_bento.code_puppy.cartridge_runtime import (
+        _backfill_builtin_cheat_settings,
+        _effective_role_for_cheat,
+        activate_cartridge_in_code_puppy,
+        cartridge_code_puppy_target,
+    )
+
+    db_path = tmp_path / "config.db"
+    with sqlite3.connect(db_path) as con:
+        con.execute("CREATE TABLE models (name TEXT PRIMARY KEY)")
+        con.execute("CREATE TABLE model_settings (model TEXT PRIMARY KEY, settings_json TEXT NOT NULL)")
+        con.commit()
+
+    dsf = builtin_dsf_v41_gb10()
+    # 1. Default `1017-F457` activates TP2 endpoint + full no-think & sampling params into `config.db`
+    _, model_name = activate_cartridge_in_code_puppy(dsf, db_path=db_path)
+    assert model_name == "openai-chat:DeepSeek-V4.1-Flash-1017"
+    with sqlite3.connect(db_path) as con:
+        row = con.execute("SELECT settings_json FROM model_settings WHERE model = ?", (model_name,)).fetchone()
+    assert row is not None
+    saved = json.loads(row[0])
+    assert saved["base_url"] == "http://192.168.1.149:8888/v1"
+    assert saved["max_tokens"] == 8192
+    assert saved["temperature"] == 0.2
+    assert saved["top_p"] == 0.95
+    assert saved["openai_reasoning_effort"] == "none"
+    assert saved["custom_params"]["chat_template_kwargs.enable_thinking"] is False
+    assert saved["custom_params"]["chat_template_kwargs.thinking"] is False
+
+    # 2. Setting params back to "auto" cleanly clears stale overrides from `config.db`
+    auto_cheat = dsf.active_cheat.with_settings(
+        {"enable_thinking": "true", "reasoning_effort": "auto", "temperature": "auto", "max_tokens": "auto"}
+    )
+    dsf_auto = dsf.with_updated_cheat(auto_cheat, activate=True)
+    activate_cartridge_in_code_puppy(dsf_auto, db_path=db_path)
+    with sqlite3.connect(db_path) as con:
+        row2 = con.execute("SELECT settings_json FROM model_settings WHERE model = ?", (model_name,)).fetchone()
+    saved2 = json.loads(row2[0])
+    assert "temperature" not in saved2
+    assert "max_tokens" not in saved2
+    assert "openai_reasoning_effort" not in saved2
+    assert "reasoning_effort" not in saved2["custom_params"]
+    assert saved2["custom_params"]["chat_template_kwargs.enable_thinking"] is True
+
+    # 3. Switching host/model in Cheat Code routes directly to local 5060 Ti (:1234) or single Spark-B (:8888)
+    local_cheat = dsf.active_cheat.with_placement(placement_preset("local-5060ti")).with_settings(
+        {
+            "primary_model": "prism-ml/bonsai-27b",
+            "primary_host": "spire-gpu",
+            "context_length": "32768",
+            "concurrency": "2",
+            "eval_batch_size": "1024",
+        }
+    )
+    dsf_local = dsf.with_updated_cheat(local_cheat, activate=True)
+    assert cartridge_code_puppy_target(dsf_local) == ("openai-chat:prism-ml/bonsai-27b", "http://127.0.0.1:1234/v1")
+    eff_role = _effective_role_for_cheat(dsf_local.roles[0], dsf_local)
+    assert eff_role.model == "prism-ml/bonsai-27b"
+    assert eff_role.context_length == 32768
+    assert eff_role.concurrency == 2
+    assert dict(eff_role.extra_params)["eval_batch_size"] == "1024"
+
+    spark_b_cheat = dsf.active_cheat.with_placement(placement_preset("spark-b")).with_settings(
+        {"primary_model": "qwen3.5-9b", "primary_host": "spark-b"}
+    )
+    dsf_sb = dsf.with_updated_cheat(spark_b_cheat, activate=True)
+    assert cartridge_code_puppy_target(dsf_sb) == ("openai-chat:qwen3.5-9b", "http://192.168.1.119:8888/v1")
+
+    # 4. Backfill fills missing default settings on an older saved cart WITHOUT overwriting user edits!
+    lib = CartridgeLibrary(tmp_path / "carts")
+    older_cheat = dsf.cheat_by_code("1017-F457")
+    assert older_cheat is not None
+    trimmed = older_cheat.with_settings(
+        {
+            "primary_model": None,
+            "primary_host": None,
+            "eval_batch_size": None,
+            "max_tokens": None,
+            "temperature": "0.7",  # user custom edit must be preserved!
+        }
+    )
+    lib.save(dsf.with_updated_cheat(trimmed, activate=True))
+    _backfill_builtin_cheat_settings(lib, builtin_dsf_v41_gb10())
+    after = lib.get(dsf.cart_id)
+    assert after is not None
+    repaired = after.cheat_by_code("1017-F457")
+    assert repaired is not None
+    assert repaired.setting("primary_model") == "DeepSeek-V4.1-Flash-1017"
+    assert repaired.setting("eval_batch_size") == "2048"
+    assert repaired.setting("temperature") == "0.7"  # user edit preserved!

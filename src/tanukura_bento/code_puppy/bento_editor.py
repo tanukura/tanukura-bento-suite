@@ -46,6 +46,7 @@ import os
 import socket
 import subprocess
 import threading
+import time
 import traceback
 import urllib.request
 import weakref
@@ -152,6 +153,17 @@ def _other_tensor_clients_active(status_port: int = 8765) -> bool:
     return False
 
 
+def _post_loopback_shutdown(port: int, timeout: float = 0.45) -> bool:
+    """Ask a local `tanukura-tensor` HTTP daemon (`serve-bridge` / `serve-status`) to bow out cleanly."""
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/shutdown", data=b"{}", method="POST")
+        with opener.open(req, timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 def _stop_local_tensor_services_if_last_client() -> bool:
     """Stop local `tanukura-tensor` Python services (`serve-status` & `serve-bridge`) when last window exits.
 
@@ -164,6 +176,21 @@ def _stop_local_tensor_services_if_last_client() -> bool:
         return False
     if not any(_port_listening(p) for p in _LOCAL_TENSOR_PORTS):
         return False
+
+    # Fast path (~50ms, works even inside Windows CTRL_CLOSE_EVENT's 5-second window without spawning python.exe):
+    # ask serve-bridge (8766) then serve-status (8765) to shut down cleanly over loopback HTTP.
+    asked = False
+    for port in (8766, 8765):
+        if _port_listening(port):
+            asked = _post_loopback_shutdown(port) or asked
+    if asked:
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            if not any(_port_listening(p) for p in _LOCAL_TENSOR_PORTS):
+                return True
+            time.sleep(0.05)
+        if not any(_port_listening(p) for p in _LOCAL_TENSOR_PORTS):
+            return True
 
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     commands: list[tuple[list[str], str | None]] = []
@@ -180,8 +207,10 @@ def _stop_local_tensor_services_if_last_client() -> bool:
     except Exception:  # noqa: BLE001
         pass
 
-    stopped_any = False
+    stopped_any = asked
     for argv, cwd in commands:
+        if not any(_port_listening(p) for p in _LOCAL_TENSOR_PORTS):
+            return True
         try:
             proc = subprocess.run(
                 argv,
@@ -210,6 +239,8 @@ def _stop_local_tensor_services_if_last_client() -> bool:
                 )
             if proc.returncode == 0:
                 stopped_any = True
+                if not any(_port_listening(p) for p in _LOCAL_TENSOR_PORTS):
+                    break
         except (OSError, subprocess.SubprocessError):
             pass
     return stopped_any
@@ -333,9 +364,39 @@ def _install_quiet_thread_excepthook() -> None:
     threading.excepthook = _quiet_hook
 
 
+_CONSOLE_CLOSE_HANDLER_REF: Any = None
+
+
+def _install_windows_console_close_handler() -> None:
+    """Run `shutdown_runtime()` on Windows `CTRL_CLOSE_EVENT` (clicking terminal X) where `atexit` does not fire."""
+    global _CONSOLE_CLOSE_HANDLER_REF  # noqa: PLW0603
+    if os.name != "nt" or _CONSOLE_CLOSE_HANDLER_REF is not None or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        import ctypes
+
+        handler_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_uint)
+
+        def _on_ctrl(ctrl_type: int) -> bool:
+            # 2 = CTRL_CLOSE_EVENT, 5 = CTRL_LOGOFF_EVENT, 6 = CTRL_SHUTDOWN_EVENT
+            if ctrl_type in (2, 5, 6):
+                try:
+                    shutdown_runtime()
+                except Exception:  # noqa: BLE001
+                    pass
+            return False  # allow Windows to finish closing the console immediately
+
+        cb = handler_type(_on_ctrl)
+        if ctypes.windll.kernel32.SetConsoleCtrlHandler(cb, True):
+            _CONSOLE_CLOSE_HANDLER_REF = cb
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def current_frame() -> ChatFrame:
     """The frame every Bento editor shares, created on first use, wired to the real telemetry."""
     _install_quiet_thread_excepthook()
+    _install_windows_console_close_handler()
     if _STATE["frame"] is None:
         saved_ratio = load_drawer_ratio()
         library = shared_cartridge_library()
@@ -368,6 +429,7 @@ def current_frame() -> ChatFrame:
 
         rom_genie = RomGeniePanel(
             deck,
+            models=models,
             audit_provider=audit_cheat_models_across_hosts,
             on_refresh_hosts=refresh_remote_host_models_async,
             disk_provider=lambda: probe_system_storage()[0],
