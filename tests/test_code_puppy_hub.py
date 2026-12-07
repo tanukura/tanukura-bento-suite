@@ -113,13 +113,33 @@ def test_bento_ui_standard_orange_preset_and_marquee(tmp_path: Path) -> None:
     for tok in ("Tab section", "↑/↓ move", "Enter open", "Space toggle", "s specs", "j json", "i settings", "w web", "Esc back", "Ctrl+Q exit"):
         assert visual_cell_width(p1[: p1.index(tok)]) == visual_cell_width(p2[: p2.index(tok)])
 
-    # 5. Completer works across /tanukura, /t, /狸
+    # 5. Completer works across /tanukura, /t, /狸 in alphabetical order
     comp = TanukuraCompleter()
+    top_doc = SimpleNamespace(text_before_cursor="/t ", cursor_position=len("/t "))
+    top_items = [c.text for c in comp.get_completions(top_doc, None)]
+    assert top_items == sorted(top_items, key=str.lower)
+    assert {"api", "bento", "dash", "image", "manifest", "oauth", "sandbox", "tensor", "tui", "workflows"}.issubset(top_items)
+
     doc = SimpleNamespace(text_before_cursor="/狸 image ", cursor_position=len("/狸 image "))
-    assert [c.text for c in comp.get_completions(doc, None)] == ["inspect", "validate", "convert", "diff", "standards"]
+    assert [c.text for c in comp.get_completions(doc, None)] == ["convert", "diff", "inspect", "standards", "validate"]
+
+    for sub in ("api", "bento", "enable", "manifest", "oauth", "preset", "sandbox", "tensor", "workflow"):
+        sub_txt = f"/t {sub} "
+        sub_doc = SimpleNamespace(text_before_cursor=sub_txt, cursor_position=len(sub_txt))
+        sub_items = [c.text for c in comp.get_completions(sub_doc, None)]
+        assert sub_items == sorted(sub_items, key=str.lower), f"/t {sub} completions not alphabetical: {sub_items}"
 
     out = handle_tanukura_command(["help"], puppy_home=tmp_path)
     assert "/t image" in out
+    help_subcmds = [
+        line.strip().split()[1]
+        for line in out.splitlines()
+        if line.startswith("  /t ") and len(line.strip().split()) >= 2 and not line.strip().startswith("/t   ")
+    ]
+    # Control section (before Studio section) and Studio section are each strictly alphabetical
+    studio_start = help_subcmds.index("audio")
+    assert help_subcmds[:studio_start] == sorted(help_subcmds[:studio_start])
+    assert help_subcmds[studio_start:] == sorted(help_subcmds[studio_start:])
 
 
 def test_durability_zero_termflow_and_code_puppy_1_0_compat(tmp_path: Path, monkeypatch: object) -> None:

@@ -32,42 +32,49 @@ except ImportError:
 
 TRIGGERS: tuple[str, ...] = ("/tanukura", "/t", "/狸")
 
-_TOP_LEVEL_ITEMS: tuple[tuple[str, str], ...] = (
-    ("tui", "狸 Open interactive Tanukura · Bento Control Center TUI"),
-    ("image", SUBCOMMANDS["image"].description),
-    ("svg", SUBCOMMANDS["svg"].description),
-    ("layout", SUBCOMMANDS["layout"].description),
-    ("audio", SUBCOMMANDS["audio"].description),
-    ("schema", SUBCOMMANDS["schema"].description),
-    ("folio", SUBCOMMANDS["folio"].description),
-    ("mesh", SUBCOMMANDS["mesh"].description),
-    ("cipher", SUBCOMMANDS["cipher"].description),
-    ("vm", SUBCOMMANDS["vm"].description),
-    ("bento", "狸 Bento Suite · Local service health, ports, Event Bus & Web Hub (:8760)"),
-    ("workflows", "狸 List canonical Tanukura tool-chaining workflows (--json)"),
-    ("workflow", "狸 Inspect steps, entrypoints & rollback rules for a workflow ID"),
-    ("next", "狸 Recommend next tool/step for an intent or workflow:step:outcome"),
-    ("manifest", "狸 Grouped Tanukura tool manifest by function (skim, group, or search)"),
-    ("map", "狸 Fast native Rust Python repo-map, symbol query, callers & AST audit"),
-    ("sandbox", "狸 Standalone rootless Podman Linux /sandbox (durable leases & graceful shutdown)"),
-    ("oauth", "狸 OAuth 2.0 Device Flow (RFC 8628) & Loopback PKCE into key-keep OS vault"),
-    ("api", "狸 External API capability scanner (OpenAPI/OIDC/MCP) & lossless translator (api-atlas)"),
-    ("status", "狸 Show active cartridge loadout, token savings & Bento peer health"),
-    ("enable", "狸 Enable a Tanukura cartridge (or 'all') for the active LLM agent"),
-    ("disable", "狸 Disable a Tanukura cartridge (or 'all') to save context tokens"),
-    ("preset", "狸 Apply an agent loadout preset (visual, minimal, full, or custom)"),
-    ("theme", "狸 Switch Japanese color theme or Wagara background style"),
-    ("themes", "狸 Open interactive Theme & Wagara Bento Card Studio TUI"),
-    ("settings", "狸 Open Tanukura Settings & Custom Preset Studio"),
-    ("sync", "狸 Sync/install all 8 cartridges' bento.* UC tools"),
-    ("help", "狸 Show Tanukura · Bento slash command cheat sheet"),
+_TOP_LEVEL_ITEMS: tuple[tuple[str, str], ...] = tuple(
+    sorted(
+        (
+            ("api", "狸 External API capability scanner (OpenAPI/OIDC/MCP) & lossless translator (api-atlas)"),
+            ("audio", SUBCOMMANDS["audio"].description),
+            ("bento", "狸 Bento Suite · Local service health, ports, Event Bus & Web Hub (:8760)"),
+            ("cipher", SUBCOMMANDS["cipher"].description),
+            ("dash", "狸 Open live 2D Command Center Dashboard (or print snapshot with --once)"),
+            ("disable", "狸 Disable a Tanukura cartridge (or 'all') to save context tokens"),
+            ("enable", "狸 Enable a Tanukura cartridge (or 'all') for the active LLM agent"),
+            ("folio", SUBCOMMANDS["folio"].description),
+            ("help", "狸 Show Tanukura · Bento slash command cheat sheet"),
+            ("image", SUBCOMMANDS["image"].description),
+            ("layout", SUBCOMMANDS["layout"].description),
+            ("manifest", "狸 Grouped Tanukura tool manifest by function (skim, group, or search)"),
+            ("map", "狸 Fast native Rust Python repo-map, symbol query, callers & AST audit"),
+            ("mesh", SUBCOMMANDS["mesh"].description),
+            ("next", "狸 Recommend next tool/step for an intent or workflow:step:outcome"),
+            ("oauth", "狸 OAuth 2.0 Device Flow (RFC 8628) & Loopback PKCE into key-keep OS vault"),
+            ("preset", "狸 Apply an agent loadout preset (visual, minimal, full, or custom)"),
+            ("sandbox", "狸 Standalone rootless Podman Linux /sandbox (durable leases & graceful shutdown)"),
+            ("schema", SUBCOMMANDS["schema"].description),
+            ("settings", "狸 Open Tanukura Settings & Custom Preset Studio"),
+            ("status", "狸 Show active cartridge loadout, token savings & Bento peer health"),
+            ("svg", SUBCOMMANDS["svg"].description),
+            ("sync", "狸 Sync/install all 8 cartridges' bento.* UC tools"),
+            ("tensor", "狸 Cluster & local GPU model status, plan, swap, unload & temp unit"),
+            ("theme", "狸 Switch Japanese color theme or Wagara background style"),
+            ("themes", "狸 Open interactive Theme & Wagara Bento Card Studio TUI"),
+            ("tui", "狸 Open interactive Tanukura · Bento Control Center TUI"),
+            ("vm", SUBCOMMANDS["vm"].description),
+            ("workflow", "狸 Inspect steps, entrypoints & rollback rules for a workflow ID"),
+            ("workflows", "狸 List canonical Tanukura tool-chaining workflows (--json)"),
+        ),
+        key=lambda item: item[0].lower(),
+    )
 )
 
 _BENTO_SUBITEMS: tuple[tuple[str, str], ...] = (
-    ("status", "Probe running Bento apps on localhost (:8760..:8775)"),
+    ("events", "Tail recent SQLite WAL BentoEventBus cross-app events"),
     ("open", "Start (if needed) and open Bento Hub Web GUI (:8760)"),
     ("ports", "Display reserved localhost port allocation table"),
-    ("events", "Tail recent SQLite WAL BentoEventBus cross-app events"),
+    ("status", "Probe running Bento apps on localhost (:8760..:8775)"),
 )
 
 
@@ -157,7 +164,7 @@ class TanukuraCompleter(_BaseCompleter):
             partial_low = partial.lower()
 
             if subcmd_low in SUBCOMMANDS:
-                for act in SUBCOMMANDS[subcmd_low].actions:
+                for act in sorted(SUBCOMMANDS[subcmd_low].actions, key=lambda a: a.name.lower()):
                     if act.name.startswith(partial_low):
                         hint = f" {act.args_hint}" if act.args_hint else ""
                         yield Completion(
@@ -179,11 +186,33 @@ class TanukuraCompleter(_BaseCompleter):
                         )
                 return
 
+            if subcmd_low == "tensor":
+                for t_name, t_meta in (
+                    ("models", "List loaded/available local & Spark GPU models"),
+                    ("plan", "Dry-run swap plan for a target model"),
+                    ("status", "Show live local GPU & Spark cluster status"),
+                    ("swap", "Switch active cluster/local model (--execute)"),
+                    ("temp", "Switch temperature readout unit (c | f)"),
+                    ("unload", "Unload local GPU model weights (--execute)"),
+                ):
+                    if t_name.startswith(partial_low):
+                        yield Completion(
+                            t_name,
+                            start_position=start_pos,
+                            display=t_name,
+                            display_meta=t_meta,
+                        )
+                return
+
             if subcmd_low in ("enable", "disable", "on", "off"):
-                yield_items = [("all", "All 8 Tanukura cartridges")] + [
-                    (c.id, f"{c.name} ({', '.join('/t ' + s for s in c.slash_commands)}) — {c.domain}")
-                    for c in CARTRIDGES
-                ]
+                yield_items = sorted(
+                    [("all", "All 8 Tanukura cartridges")]
+                    + [
+                        (c.id, f"{c.name} ({', '.join('/t ' + s for s in c.slash_commands)}) — {c.domain}")
+                        for c in CARTRIDGES
+                    ],
+                    key=lambda item: item[0].lower(),
+                )
                 for c_id, c_meta in yield_items:
                     if c_id.startswith(partial_low):
                         yield Completion(
@@ -195,7 +224,7 @@ class TanukuraCompleter(_BaseCompleter):
                 return
 
             if subcmd_low == "preset":
-                for p in list_ordered_presets():
+                for p in sorted(list_ordered_presets(), key=lambda item: str(item["id"]).lower()):
                     p_name = p["id"]
                     if p_name.startswith(partial_low):
                         yield Completion(
@@ -209,7 +238,7 @@ class TanukuraCompleter(_BaseCompleter):
             if subcmd_low in ("workflow", "next"):
                 from tanukura_bento.code_puppy.workflows import WORKFLOW_REGISTRY
 
-                for wf in WORKFLOW_REGISTRY:
+                for wf in sorted(WORKFLOW_REGISTRY, key=lambda w: w.id.lower()):
                     if wf.id.startswith(partial_low):
                         yield Completion(
                             wf.id,
@@ -222,7 +251,7 @@ class TanukuraCompleter(_BaseCompleter):
             if subcmd_low == "map":
                 from tanukura_bento.code_puppy.repo_map import list_known_repos
 
-                for repo_name in ("all", *list_known_repos()):
+                for repo_name in sorted(("all", *list_known_repos()), key=str.lower):
                     if repo_name.lower().startswith(partial_low):
                         meta = (
                             "All TANUKURA workspace Python repos (parallel cross-repo search)"
@@ -239,10 +268,10 @@ class TanukuraCompleter(_BaseCompleter):
 
             if subcmd_low == "sandbox":
                 for act, desc in (
-                    ("doctor", "Inspect Podman backend, image readiness & managed containers"),
                     ("build", "Build localhost/tanukura-sandbox:latest from Containerfile"),
-                    ("run", "Run a Linux command inside the durable /sandbox with graceful SIGTERM"),
                     ("cleanup", "Reap orphaned managed containers & stale leases"),
+                    ("doctor", "Inspect Podman backend, image readiness & managed containers"),
+                    ("run", "Run a Linux command inside the durable /sandbox with graceful SIGTERM"),
                     ("stop", "Gracefully stop a managed sandbox container (or 'all')"),
                 ):
                     if act.startswith(partial_low):
@@ -256,11 +285,11 @@ class TanukuraCompleter(_BaseCompleter):
 
             if subcmd_low == "oauth":
                 for act, desc in (
-                    ("providers", "List built-in OAuth 2.0 provider presets (github, microsoft, google, cloudflare, linear)"),
                     ("login", "Run human-approved Device Flow or Loopback PKCE and store token in OS vault"),
-                    ("status", "Show redacted OAuth vault connection metadata (never raw tokens)"),
-                    ("refresh", "Silently refresh an existing stored OAuth token"),
                     ("logout", "Delete a stored OAuth token bundle from the vault"),
+                    ("providers", "List built-in OAuth 2.0 provider presets (cloudflare, github, google, linear, microsoft)"),
+                    ("refresh", "Silently refresh an existing stored OAuth token"),
+                    ("status", "Show redacted OAuth vault connection metadata (never raw tokens)"),
                 ):
                     if act.startswith(partial_low):
                         yield Completion(
@@ -274,11 +303,14 @@ class TanukuraCompleter(_BaseCompleter):
             if subcmd_low == "manifest":
                 from tanukura_bento.code_puppy.tool_manifest import TOOL_GROUPS
 
-                opts = [
-                    ("skim", "Ultra-compact agent-skimmable overview of all Tanukura tools"),
-                    ("search", "Search tools across all groups by capability or keyword"),
-                    *[(g.id, g.title) for g in TOOL_GROUPS],
-                ]
+                opts = sorted(
+                    [
+                        ("search", "Search tools across all groups by capability or keyword"),
+                        ("skim", "Ultra-compact agent-skimmable overview of all Tanukura tools"),
+                        *[(g.id, g.title) for g in TOOL_GROUPS],
+                    ],
+                    key=lambda item: item[0].lower(),
+                )
                 for opt, desc in opts:
                     if opt.startswith(partial_low):
                         yield Completion(
@@ -291,11 +323,11 @@ class TanukuraCompleter(_BaseCompleter):
 
             if subcmd_low == "api":
                 for act, desc in (
-                    ("scan", "Scan a remote OpenAPI/OIDC/MCP URL and cache its capability atlas"),
-                    ("list", "List all scanned remote APIs and safety summaries"),
-                    ("show", "Inspect discovered operations & schemas for a scanned API ID"),
-                    ("invoke", "Pre-flight validate & invoke (dry-run default) a scanned operation"),
                     ("delete", "Remove a cached remote API atlas"),
+                    ("invoke", "Pre-flight validate & invoke (dry-run default) a scanned operation"),
+                    ("list", "List all scanned remote APIs and safety summaries"),
+                    ("scan", "Scan a remote OpenAPI/OIDC/MCP URL and cache its capability atlas"),
+                    ("show", "Inspect discovered operations & schemas for a scanned API ID"),
                 ):
                     if act.startswith(partial_low):
                         yield Completion(
@@ -314,11 +346,11 @@ class TanukuraCompleter(_BaseCompleter):
                 prov_low = prov_partial.lower()
                 prov_start = -len(prov_partial)
                 for prov, desc in (
-                    ("github", "GitHub (RFC 8628 Device Flow)"),
-                    ("microsoft", "Microsoft Entra / Graph (RFC 8628 Device Flow)"),
-                    ("google", "Google / GCP / Workspace (RFC 7636 Loopback PKCE)"),
                     ("cloudflare", "Cloudflare (RFC 7636 Loopback PKCE)"),
+                    ("github", "GitHub (RFC 8628 Device Flow)"),
+                    ("google", "Google / GCP / Workspace (RFC 7636 Loopback PKCE)"),
                     ("linear", "Linear (RFC 7636 Loopback PKCE)"),
+                    ("microsoft", "Microsoft Entra / Graph (RFC 8628 Device Flow)"),
                 ):
                     if prov.startswith(prov_low):
                         yield Completion(

@@ -42,35 +42,42 @@ def rewrite_legacy_slash_hints(text: str, prefix: str = "/t") -> str:
 
 
 def format_help_overview() -> str:
-    """Return the branded `狸 Tanukura · Bento` slash command overview."""
+    """Return the branded `狸 Tanukura · Bento` slash command overview (alphabetical)."""
+    control_entries = sorted(
+        (
+            ("api", "  /t api [delete|invoke|list|scan <url>|show <id>]  External API capability scanner & translator (api-atlas)"),
+            ("bento", "  /t bento [events|open|ports|status]  Inspect Bento peers or launch Web Hub (:8760)"),
+            ("dash", "  /t dash [--once]           Open live 2D Command Center Dashboard (or print snapshot with --once)"),
+            ("disable", "  /t disable <id|all>        Disable a cartridge's LLM tools to save context tokens"),
+            ("enable", "  /t enable <id|all>         Enable a cartridge's LLM tools & prompt (e.g. /t enable audio)"),
+            ("manifest", "  /t manifest [group|search <q>|skim] [--json]  Grouped Tanukura tool manifest for instant skimming"),
+            ("map", "  /t map <repo> [audit|callers <sym>|query <q>] [--json]  Native Rust Python repo-map & AST audit"),
+            ("next", "  /t next <intent|id:step:outcome> [--resolve-code] [--json]  Route next tool & live code coordinates"),
+            ("oauth", "  /t oauth [login|logout|providers|refresh|status]  OAuth 2.0 Device Flow (RFC 8628) & Loopback PKCE via key-keep"),
+            ("preset", "  /t preset <full|minimal|visual>  Switch active LLM cartridge loadout preset"),
+            ("sandbox", "  /t sandbox [build|cleanup|doctor|run|stop ...]  Standalone rootless Podman Linux /sandbox (graceful SIGTERM)"),
+            ("status", "  /t status                  Show cartridge loadout, token savings & Bento localhost health"),
+            ("sync", "  /t sync                    Install/refresh all bento.* Universal Constructor tools"),
+            ("tensor", "  /t tensor [models|plan|status|swap|temp c|f|unload]  Cluster & local GPU models (dry-run unless --execute)"),
+            ("theme", "  /t theme [bg <id>|list|set <id>] Switch Japanese craft theme or Wagara background"),
+            ("workflow", "  /t workflow <id> [--json]  Inspect exact steps, entrypoints & rollback rules for a workflow"),
+            ("workflows", "  /t workflows [--json]      List canonical Tanukura tool-chaining workflows"),
+        ),
+        key=lambda item: item[0],
+    )
     lines = [
         "狸 Tanukura · Bento Suite — Unified Control Center & Studio CLI",
         "  Triggers: /tanukura  |  /t  |  /狸",
         "",
         "Control Center & Agent Loadout:",
         "  /t                         Open interactive 狸 Tanukura · Bento TUI Control Center",
-        "  /t dash [--once]           Open live 2D Command Center Dashboard (or print snapshot with --once)",
-        "  /t status                  Show cartridge loadout, token savings & Bento localhost health",
-        "  /t enable <id|all>         Enable a cartridge's LLM tools & prompt (e.g. /t enable audio)",
-        "  /t disable <id|all>        Disable a cartridge's LLM tools to save context tokens",
-        "  /t preset <visual|minimal|full>  Switch active LLM cartridge loadout preset",
-        "  /t theme [list|set <id>|bg <id>] Switch Japanese craft theme or Wagara background",
-        "  /t sync                    Install/refresh all bento.* Universal Constructor tools",
-        "  /t bento [status|ports|events|open]  Inspect Bento peers or launch Web Hub (:8760)",
-        "  /t tensor [status|models|plan|swap|unload|temp c|f]  cluster & local GPU models (dry-run unless --execute)",
-        "  /t workflows [--json]      List canonical Tanukura tool-chaining workflows",
-        "  /t workflow <id> [--json]  Inspect exact steps, entrypoints & rollback rules for a workflow",
-        "  /t next <intent|id:step:outcome> [--resolve-code] [--json]  Route next tool & live code coordinates",
-        "  /t manifest [group|search <q>] [--json]  Grouped Tanukura tool manifest for instant skimming",
-        "  /t map <repo> [query <q>|callers <sym>|audit] [--json]  Native Rust Python repo-map & AST audit",
-        "  /t sandbox [doctor|build|cleanup|stop|run ...]  Standalone rootless Podman Linux /sandbox (graceful SIGTERM)",
-        "  /t oauth [providers|login|status|refresh|logout]  OAuth 2.0 Device Flow (RFC 8628) & Loopback PKCE via key-keep",
-        "  /t api [scan <url>|list|show <id>|invoke|delete]  External API capability scanner & translator (api-atlas)",
+        *(line for _, line in control_entries),
         "",
         "Standards-Governed Studio Subcommands (always available, 0 LLM tokens):",
     ]
-    for name, spec in SUBCOMMANDS.items():
-        actions_str = "|".join(a.name for a in spec.actions)
+    for name in sorted(SUBCOMMANDS.keys()):
+        spec = SUBCOMMANDS[name]
+        actions_str = "|".join(sorted(a.name for a in spec.actions))
         lines.append(f"  /t {name:<7} <{actions_str}>")
     return "\n".join(lines)
 
