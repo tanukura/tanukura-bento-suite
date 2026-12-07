@@ -405,8 +405,19 @@ class BentoMCPDispatcher:
 
             low = target.lower()
             if not low or low == "skim":
-                doc = export_tool_manifest()
-                return {**doc, "skim": format_manifest_skim()}
+                skim_txt = format_manifest_skim()
+                return {
+                    "ok": True,
+                    "schema": "tanukura.manifest/v1",
+                    "groups": [
+                        {"id": g.id, "title": g.title, "subgroups": list(g.subgroups)}
+                        for g in TOOL_GROUPS
+                    ],
+                    "skim": skim_txt,
+                    "hint": "Pass target='<group>', target='search:<kw>', or target='full' for detailed JSON.",
+                }
+            if low == "full":
+                return export_tool_manifest()
             if low.startswith("search:"):
                 return export_tool_manifest(query=target.split(":", 1)[1].strip())
             if low in TOOL_GROUP_BY_ID:

@@ -222,8 +222,39 @@ def cartridge_code_puppy_target(spec: CartridgeSpec) -> tuple[str, str]:
     return "", ""
 
 
-def _register_model_in_config_db(model_name: str, base_url: str, *, db_path: Path | None = None) -> bool:
-    """Ensure `model_name` + `{"base_url": base_url}` exist in Code Puppy's `config.db`."""
+def _cartridge_model_custom_params(spec: CartridgeSpec) -> dict[str, object]:
+    """Derive Code Puppy `custom_params` (e.g. `chat_template_kwargs.enable_thinking`) from cart + active cheat."""
+    if spec.workflow == "3-tier-hybrid" or not spec.roles:
+        return {}
+    primary = spec.roles[0]
+    eng = (primary.engine or "").strip().lower()
+    if eng not in ("tensorfold", "vllm"):
+        return {}
+    cheat = spec.active_cheat
+    cheat_settings = cheat.settings_dict() if cheat is not None else {}
+    raw_think = cheat_settings.get("enable_thinking")
+    if raw_think is not None:
+        thinking = str(raw_think).strip().lower() in ("1", "true", "yes", "on")
+    else:
+        extras = dict(primary.extra_params)
+        if "enable_thinking" in extras:
+            thinking = str(extras["enable_thinking"]).strip().lower() in ("1", "true", "yes", "on")
+        else:
+            thinking = bool(primary.thinking)
+    return {
+        "chat_template_kwargs.enable_thinking": thinking,
+        "chat_template_kwargs.thinking": thinking,
+    }
+
+
+def _register_model_in_config_db(
+    model_name: str,
+    base_url: str,
+    *,
+    custom_params: dict[str, object] | None = None,
+    db_path: Path | None = None,
+) -> bool:
+    """Ensure `model_name`, `base_url`, and optional `custom_params` exist in Code Puppy's `config.db`."""
     if not model_name:
         return False
     path = db_path if db_path is not None else (Path.home() / ".code_puppy" / "config.db")
@@ -234,10 +265,16 @@ def _register_model_in_config_db(model_name: str, base_url: str, *, db_path: Pat
 
         store = SettingsStore(path)
         store.add_model(name=model_name)
-        if base_url:
+        if base_url or custom_params:
             existing = store.model_settings(model_name) or {}
             merged = dict(existing) if isinstance(existing, dict) else {}
-            merged["base_url"] = base_url
+            if base_url:
+                merged["base_url"] = base_url
+            if custom_params:
+                cur_cp = merged.get("custom_params")
+                cp_merged = dict(cur_cp) if isinstance(cur_cp, dict) else {}
+                cp_merged.update(custom_params)
+                merged["custom_params"] = cp_merged
             store.save_model_settings(model_name, merged)
         return True
     except Exception:  # noqa: BLE001 - fallback when pydantic_ai_pax isn't in this venv
@@ -245,7 +282,7 @@ def _register_model_in_config_db(model_name: str, base_url: str, *, db_path: Pat
     try:
         with sqlite3.connect(path, timeout=2.0) as con:
             con.execute("INSERT OR IGNORE INTO models (name) VALUES (?)", (model_name,))
-            if base_url:
+            if base_url or custom_params:
                 row = con.execute(
                     "SELECT settings_json FROM model_settings WHERE model = ?",
                     (model_name,),
@@ -253,7 +290,13 @@ def _register_model_in_config_db(model_name: str, base_url: str, *, db_path: Pat
                 merged = json.loads(row[0]) if (row and row[0]) else {}
                 if not isinstance(merged, dict):
                     merged = {}
-                merged["base_url"] = base_url
+                if base_url:
+                    merged["base_url"] = base_url
+                if custom_params:
+                    cur_cp = merged.get("custom_params")
+                    cp_merged = dict(cur_cp) if isinstance(cur_cp, dict) else {}
+                    cp_merged.update(custom_params)
+                    merged["custom_params"] = cp_merged
                 con.execute(
                     "INSERT INTO model_settings (model, settings_json) VALUES (?, ?) "
                     "ON CONFLICT(model) DO UPDATE SET settings_json = excluded.settings_json",
@@ -266,11 +309,12 @@ def _register_model_in_config_db(model_name: str, base_url: str, *, db_path: Pat
 
 
 def activate_cartridge_in_code_puppy(spec: CartridgeSpec, *, db_path: Path | None = None) -> tuple[bool, str]:
-    """Register the cartridge's endpoint in Code Puppy and switch the live session's active model."""
+    """Register the cartridge's endpoint + model settings in Code Puppy and switch the live session's active model."""
     model_name, base_url = cartridge_code_puppy_target(spec)
     if not model_name:
         return False, ""
-    _register_model_in_config_db(model_name, base_url, db_path=db_path)
+    custom_params = _cartridge_model_custom_params(spec)
+    _register_model_in_config_db(model_name, base_url, custom_params=custom_params, db_path=db_path)
     switched = False
     try:
         from tanukura_bento.code_puppy.pax_plugin import dispatch_host_input
@@ -1622,6 +1666,8 @@ def hotswap_cheat_code_async(spec: CartridgeSpec, cheat: CheatCode, deck: Consol
                         if easel_role == "worker" or "8189" in role.endpoint:
                             _free_comfyui_vram(role.endpoint)
             staged = stage_active_cheat_code(spec, cheat)
+            if spec.application != "comfyui":
+                activate_cartridge_in_code_puppy(spec.with_active_cheat(cheat.code))
             raw_warns = staged.get("warnings")
             deck.host_warnings = tuple(str(w) for w in raw_warns) if isinstance(raw_warns, list) else ()
             present = int(staged.get("models_present") or 0)
