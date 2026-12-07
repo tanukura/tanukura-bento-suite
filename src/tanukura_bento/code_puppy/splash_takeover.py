@@ -124,7 +124,17 @@ DEEP_RED = "#9E2A1A"
 CREAM = "#FBF4E8"
 WASHI_CREAM = "#F4E3C1"
 
-# Cooling ember shades for the glitch fade-out
+# Washi rice-paper sheet & organic fire-burn palette (scorch -> flame -> cooling ash)
+WASHI_PAPER = "#EFE4CE"
+WASHI_GRAIN = "#E2D2B4"
+PAPER_SCORCH = "#B8844A"
+PAPER_CHAR = "#5A3820"
+FLAME_WHITE = "#FFF3CC"
+FLAME_GOLD = "#F5A623"
+FLAME_ORANGE = "#E85D1A"
+EMBER_RED = "#B92818"
+
+# Cooling ember shades for the fade-out
 EMBER_DARK = "#6E1D12"
 EMBER_ASH = "#3E110B"
 
@@ -175,6 +185,14 @@ _BASIC_SGR_FALLBACKS: dict[str, int] = {
     DEEP_RED: 31,
     CREAM: 97,
     WASHI_CREAM: 37,
+    WASHI_PAPER: 37,
+    WASHI_GRAIN: 37,
+    PAPER_SCORCH: 33,
+    PAPER_CHAR: 90,
+    FLAME_WHITE: 97,
+    FLAME_GOLD: 93,
+    FLAME_ORANGE: 91,
+    EMBER_RED: 31,
     EMBER_DARK: 31,
     EMBER_ASH: 90,
 }
@@ -673,189 +691,225 @@ def _hanko_seal_colour(y: int, stage: int, kind: str) -> str:
     return DEEP_RED
 
 
+def _washi_sheet_bounds(canvas: object) -> tuple[int, int, int, int]:
+    """Bounds ``(x0, x1, y0, y1)`` of the warm washi rice-paper sheet framing the Hanko seal."""
+    stage = _stage_height(canvas)
+    pad_x = max(2, min(6, canvas.width // 12))
+    pad_y = 1 if stage >= 12 else 0
+    x0 = pad_x
+    x1 = max(x0 + 1, canvas.width - pad_x)
+    y0 = pad_y
+    y1 = max(y0 + 1, stage - pad_y)
+    return x0, x1, y0, y1
+
+
+def _washi_burn_y(x: int, x0: int, x1: int, base_y: float, tick: int) -> float:
+    """Smooth, organic curling burn-front row at column ``x`` (no jittery random scatter)."""
+    span = max(1.0, float(x1 - x0 - 1))
+    u = (x - x0) / span  # 0.0 -> 1.0 across sheet
+    # Center burns slightly ahead (natural bottom-center ignition & upward draft) + gentle organic waves.
+    arch = -1.6 * math.cos((u - 0.5) * math.pi)
+    wave1 = 1.05 * math.sin(u * 9.5 + tick * 0.16)
+    wave2 = 0.55 * math.cos(u * 19.0 - tick * 0.23 + 0.8)
+    wave3 = 0.28 * math.sin(u * 31.0 + tick * 0.31)
+    return base_y + arch + wave1 + wave2 + wave3
+
+
+def _draw_rising_embers(
+    canvas: object,
+    tick: int,
+    *,
+    x0: int,
+    x1: int,
+    y_min: float,
+    y_max: float,
+    count: int,
+    fade: float = 0.0,
+) -> None:
+    """Draw a sparse, graceful drift of tiny glowing embers rising in warm air currents."""
+    stage = _stage_height(canvas)
+    span_x = max(1, x1 - x0)
+    span_y = max(1.0, y_max - y_min)
+    for idx in range(count):
+        seed_rng = random.Random(idx * 997 + 4219)
+        base_x = x0 + seed_rng.random() * span_x
+        phase = seed_rng.random() * math.tau
+        speed = 0.24 + seed_rng.random() * 0.26
+        life_off = seed_rng.random() * span_y
+        age = (tick * speed + life_off) % (span_y + 3.0)
+        ey = int(round(y_max - age))
+        if ey < 0 or ey >= stage or ey < y_min:
+            continue
+        sway = math.sin(tick * 0.18 + phase) * 1.4
+        ex = int(round(base_x + sway))
+        if ex < 0 or ex >= canvas.width:
+            continue
+        heat = max(0.0, 1.0 - (age / max(1.0, span_y)) - fade * 0.85)
+        if heat <= 0.06:
+            continue
+        if heat > 0.65:
+            glyph, colour = "∙", FLAME_GOLD
+        elif heat > 0.40:
+            glyph, colour = "·", FLAME_ORANGE
+        elif heat > 0.20:
+            glyph, colour = "·", EMBER_RED
+        else:
+            glyph, colour = "·", EMBER_DARK
+        canvas.put(ex, ey, glyph, colour)
+
+
 def _hanko_obliterate(canvas: object, tick: int) -> None:
-    """Vermilion Tanukura `狸 倉` hanko stamp → war-drum core pulse → inside-outward obliteration → static.
+    """Vermilion Tanukura `狸 倉` hanko stamped on washi rice paper → clean upward fire burn.
 
     Sub-beats across `HANKO_TICKS` (78 frames):
-      - `0..15`:  Hanko slams down with impact shake & vermilion ink scatter, then locks razor-sharp.
-      - `16..27`: War-drum pulse ignites the dead-center core with hot cream/vermilion fractures.
-      - `28..57`: Inside-outward shockwave (`wave_r: 0 -> 1.42`) obliterates `狸 倉` from the core out
-                  into the rounded vermilion rim, blowing fragments radially outward into swirling CRT static.
-      - `58..77`: Outer rim shatters completely into dense rolling crimson/cream/ash static.
+      - `0..17`:  Hanko slams cleanly onto a warm washi rice-paper sheet and holds razor-sharp.
+      - `18..29`: Bottom edge of the rice paper ignites into a clean, glowing golden-orange ember ribbon.
+      - `30..77`: Fire burns smoothly upward across the rice paper and Hanko seal (toasted scorch ->
+                  incandescent flame rim -> thin curling ash -> pure black) with gentle rising embers.
     """
     stage = _stage_height(canvas)
     styled_cells = _hanko_styled_cells(canvas)
-    rng = random.Random(tick * 137 + 2027)
+    x0, x1, y0, y1 = _washi_sheet_bounds(canvas)
 
-    # Sub-beat A (0..15): Hanko impact stamp & lock-in.
-    if tick < 16:
+    # Index Hanko seal cells by (x, y) so paper and seal compose cleanly in one coherent sheet pass.
+    hanko_map: dict[tuple[int, int], tuple[bool, str]] = {
+        (x, y): (is_rim, kind) for x, y, _r, _dx, _dy, is_rim, kind in styled_cells
+    }
+
+    # Sub-beat A (0..17): Clean Hanko stamp onto warm washi rice paper (zero scraggly static).
+    if tick < 18:
         shake_x = (-1 if tick == 0 else (1 if tick == 1 else 0)) if canvas.width >= 30 else 0
-        if tick < 4:
-            # Brief impact static flash as TANUKURA yields to the vermilion seal.
-            _tanukura_glitch_field(
-                canvas,
-                tick,
-                density=0.055 * (1.0 - tick / 4.0),
-                tear_bands=2 if tick < 2 else 1,
-                palette=(HANKO_RED, VERMILION, CREAM, CINNABAR),
-                tear_palette=(CREAM, VERMILION, HANKO_RED),
-                tear_coverage=0.55,
-                seed_offset=409,
-            )
+        # Gentle paper unfurl over first 3 ticks, then solid calm rice paper.
+        unfurl = min(1.0, (tick + 1) / 3.0)
+        sheet_half = ((x1 - x0) / 2.0) * unfurl
+        mid_x = (x0 + x1) / 2.0
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                if abs(x - mid_x) > sheet_half:
+                    continue
+                is_edge = x in (x0, x1 - 1) or y in (y0, y1 - 1)
+                if is_edge:
+                    canvas.put(x, y, "▒" if (x + y) % 3 == 0 else "▓", WASHI_GRAIN)
+                else:
+                    grain = ((x * 13 + y * 37) % 19) == 0 or (y % 4 == 0 and (x + y) % 5 == 0)
+                    canvas.put(x, y, "▓" if grain else "█", WASHI_GRAIN if grain else WASHI_PAPER)
         for x, y, _r, _dx, _dy, _is_rim, kind in styled_cells:
             px = x + shake_x
             if 0 <= px < canvas.width and 0 <= y < stage:
-                if tick == 0 and rng.random() < 0.22:
-                    colour = WASHI_CREAM if kind == "glyph" else VERMILION
-                else:
-                    colour = _hanko_seal_colour(y, stage, kind)
+                colour = _hanko_seal_colour(y, stage, kind)
                 canvas.put(px, y, "█", colour)
         return
 
-    # Sub-beat B (16..27): War-drum tension pulse & core fracture buildup at center (r near 0).
-    if tick < 28:
-        local = tick - 16
-        pulse_hot = local in (0, 1, 5, 6, 9, 10, 11)
-        crack_r = 0.08 + (local / 11.0) * 0.24
-        for x, y, r, _dx, _dy, is_rim, kind in styled_cells:
-            if r < crack_r and rng.random() < 0.55:
-                glyph = rng.choice("▓▒░")
-                colour = CREAM if (pulse_hot and rng.random() < 0.60) else VERMILION
-            elif is_rim:
-                glyph = "█"
-                colour = VERMILION if (pulse_hot and rng.random() < 0.22) else _hanko_seal_colour(y, stage, kind)
-            else:
-                glyph = "█"
-                base_col = _hanko_seal_colour(y, stage, kind)
-                colour = (
-                    WASHI_CREAM
-                    if (kind == "glyph" and pulse_hot and r < 0.45)
-                    else (VERMILION if (kind != "glyph" and pulse_hot and r < 0.45) else base_col)
-                )
-            canvas.put(x, y, glyph, colour)
-        if pulse_hot:
-            _tanukura_glitch_field(
-                canvas,
-                tick,
-                density=0.015 + 0.015 * (local / 11.0),
-                tear_bands=1 if local >= 8 else 0,
-                palette=(HANKO_RED, VERMILION, DEEP_RED, CREAM),
-                tear_palette=(VERMILION, CREAM),
-                tear_coverage=0.35,
-                seed_offset=512,
-            )
-        return
+    # Sub-beat B (18..29) + C (30..77): Smooth bottom-to-top rice-paper burn across sheet & Hanko.
+    if tick < 30:
+        # Delicate ignition kissing the bottom-center edge of the rice paper before the main upward sweep.
+        ig = (tick - 18) / 11.0  # 0.0 -> 1.0
+        base_y = float(y1) + 2.6 - ig * 2.8
+        ember_count = 2 + int(ig * 4)
+    else:
+        # Smooth ease-in-out sweep from bottom of sheet to cleanly past the top right as HANKO_TICKS finishes.
+        u = (tick - 30) / max(1.0, float(HANKO_TICKS - 31))  # 0.0 -> 1.0
+        eased = u * u * (3.0 - 2.0 * u)
+        start_y = float(y1) - 0.2
+        end_y = float(y0) - 3.6
+        base_y = start_y + (end_y - start_y) * eased
+        ember_count = max(4, int(10 * (1.0 - 0.35 * u)))
 
-    # Sub-beat C (28..57): Inside-outward obliteration shockwave!
-    if tick < 58:
-        p = (tick - 28) / 29.0  # 0.0 -> 1.0
-        wave_r = p * 1.42
-        band = 0.16
-        # Swirling static blooms outward behind the blast wave, growing denser as seal obliterates.
-        cx = (canvas.width - 1) / 2.0
-        cy = (stage - 1) / 2.0
-        aspect = 2.05 * 1.48
-        ry = max(2.2, min((stage - 1) / 2.0 - 0.6, (canvas.width - 2) / (2.0 * aspect)))
-        rx = ry * aspect
+    # Render cohesive paper + Hanko sheet relative to the smooth organic burn line.
+    for x in range(x0, x1):
+        front_y = _washi_burn_y(x, x0, x1, base_y, tick)
+        # Subtle animated flame tongue height at wave crests
+        crest_flicker = 0.55 + 0.45 * math.sin(x * 0.9 + tick * 0.55)
+        for y in range(max(0, y0 - 2), stage):
+            d = front_y - y  # >0 = above fire (unburned), 0 = active flame rim, <0 = burned ash/black
+            in_sheet = y0 <= y < y1
+            seal_info = hanko_map.get((x, y))
 
-        static_density = 0.05 + 0.14 * (p**1.15)
-        for y in range(stage):
-            ny = (y - cy) / ry
-            for x in range(canvas.width):
-                nx = (x - cx) / rx
-                dist = math.hypot(nx, ny)
-                if dist <= wave_r + 0.18:
-                    local_d = static_density * (1.35 if abs(dist - wave_r) < 0.20 else 0.90)
-                    if rng.random() < local_d:
-                        if abs(dist - wave_r) < 0.12 and rng.random() < 0.42:
-                            colour = rng.choice((CREAM, WASHI_CREAM, VERMILION))
-                            glyph = rng.choice("▓▒█")
-                        else:
-                            colour = rng.choice((HANKO_RED, VERMILION, CINNABAR, LACQUER, DEEP_RED, EMBER_DARK))
-                            glyph = rng.choice(NOISE)
-                        canvas.put(x, y, glyph, colour)
+            if d > 2.8:
+                # Intact unburned washi rice paper & crisp Hanko seal!
+                if not in_sheet:
+                    continue
+                if seal_info is not None:
+                    canvas.put(x, y, "█", _hanko_seal_colour(y, stage, seal_info[1]))
+                else:
+                    is_edge = x in (x0, x1 - 1) or y in (y0, y1 - 1)
+                    if is_edge:
+                        canvas.put(x, y, "▒" if (x + y) % 3 == 0 else "▓", WASHI_GRAIN)
+                    else:
+                        grain = ((x * 13 + y * 37) % 19) == 0 or (y % 4 == 0 and (x + y) % 5 == 0)
+                        canvas.put(x, y, "▓" if grain else "█", WASHI_GRAIN if grain else WASHI_PAPER)
+            elif d > 1.15:
+                # Heat-scorched parchment zone just ahead of the flame edge.
+                if not in_sheet:
+                    continue
+                if seal_info is not None:
+                    kind = seal_info[1]
+                    if d > 1.9:
+                        col = WASHI_GRAIN if kind == "glyph" else DEEP_RED
+                    else:
+                        col = PAPER_SCORCH if kind == "glyph" else PAPER_CHAR
+                    canvas.put(x, y, "█", col)
+                else:
+                    if d > 1.95:
+                        canvas.put(x, y, "█", PAPER_SCORCH)
+                    else:
+                        canvas.put(x, y, "▓", PAPER_CHAR)
+            elif d >= -0.45:
+                # Clean incandescent burning paper rim (golden-white core -> glowing orange -> vermilion).
+                if not in_sheet and y < y0 - 1:
+                    continue
+                if d >= 0.45:
+                    # Flame licking slightly up into scorched edge
+                    glyph = "▀" if crest_flicker > 0.6 else "▓"
+                    canvas.put(x, y, glyph, FLAME_GOLD if crest_flicker > 0.45 else FLAME_ORANGE)
+                elif d >= -0.05:
+                    # Hottest incandescent burn ribbon right on the consuming paper edge
+                    glyph = "█" if crest_flicker > 0.5 else "▓"
+                    canvas.put(x, y, glyph, FLAME_WHITE if crest_flicker > 0.55 else FLAME_GOLD)
+                else:
+                    # Trailing orange-vermilion live ember edge
+                    glyph = "▄" if crest_flicker > 0.5 else "▒"
+                    canvas.put(x, y, glyph, FLAME_ORANGE if crest_flicker > 0.4 else VERMILION)
+            elif d >= -2.1:
+                # Thin curling charcoal/ember wake immediately dissolving into clean black.
+                if d >= -1.2:
+                    canvas.put(x, y, "▒" if (x + tick) % 2 == 0 else "░", EMBER_RED)
+                else:
+                    if (x * 7 + y * 13 + tick) % 3 != 0:
+                        canvas.put(x, y, "░", EMBER_DARK if d >= -1.7 else EMBER_ASH)
+            # d < -2.1 -> pure clean black space!
 
-        # Horizontal glitch tear bands driven by the blast shockwave.
-        if p > 0.25:
-            tear_count = 1 if p < 0.65 else 2
-            for b in range(tear_count):
-                ty = (tick * 5 + b * max(1, stage // 2)) % max(1, stage)
-                for x in range(canvas.width):
-                    if rng.random() < 0.40 * p:
-                        canvas.put(x, ty, rng.choice(TEAR_GLYPHS), rng.choice((HANKO_RED, VERMILION, CREAM, DEEP_RED)))
-
-        for x, y, r, dx, dy, is_rim, kind in styled_cells:
-            cell_seed = random.Random(x * 73 + y * 29 + 19)
-            jitter = (cell_seed.random() - 0.5) * 0.14
-            eff_r = r + jitter
-
-            if eff_r > wave_r + band:
-                # Ahead of shockwave: intact vermilion lacquer seal & cream `狸 倉` still holding!
-                canvas.put(x, y, "█", _hanko_seal_colour(y, stage, kind))
-            elif eff_r >= wave_r - band:
-                # Incandescent obliteration front: blown radially outward in blazing cream & vermilion!
-                push = 1.0 + (wave_r - eff_r + band) * (5.5 if is_rim else 4.0)
-                bx = int(round(x + dx * push * 1.8))
-                by = int(round(y + dy * push * 0.9))
-                if 0 <= bx < canvas.width and 0 <= by < stage:
-                    glyph = rng.choice("█▓▒")
-                    colour = CREAM if (kind == "glyph" or rng.random() < 0.55) else VERMILION
-                    canvas.put(bx, by, glyph, colour)
-            else:
-                # Behind shockwave: obliterated debris & dying static sparks drifting outward!
-                elapsed = wave_r - eff_r - band
-                if elapsed < 0.48:
-                    push = 2.0 + elapsed * (11.0 + cell_seed.random() * 6.0)
-                    bx = int(round(x + dx * push * 1.8))
-                    by = int(round(y + dy * push * 0.9))
-                    if 0 <= bx < canvas.width and 0 <= by < stage and rng.random() < (1.0 - elapsed / 0.48):
-                        glyph = rng.choice("▒░▚▞")
-                        colour = rng.choice((CINNABAR, DEEP_RED, EMBER_DARK, VERMILION))
-                        canvas.put(bx, by, glyph, colour)
-        return
-
-    # Sub-beat D (58..77): Full obliterated static storm across the stage, cresting then settling into fadeout.
-    q = (tick - 58) / max(1, HANKO_TICKS - 59)  # 0.0 -> 1.0
-    density = 0.22 * (1.0 - 0.45 * q)
-    _tanukura_glitch_field(
+    # Sparse graceful rising embers floating up behind the burn front.
+    _draw_rising_embers(
         canvas,
         tick,
-        density=density,
-        tear_bands=3 if q < 0.55 else 2,
-        palette=(HANKO_RED, VERMILION, CINNABAR, LACQUER, DEEP_RED, CREAM, EMBER_DARK),
-        tear_palette=(HANKO_RED, VERMILION, CREAM, DEEP_RED),
-        tear_coverage=0.65 * (1.0 - 0.30 * q),
-        seed_offset=733,
+        x0=x0,
+        x1=x1,
+        y_min=max(0.0, base_y - 1.0),
+        y_max=float(stage - 1),
+        count=ember_count,
     )
 
 
 def _fadeout(canvas: object, tick: int) -> None:
-    """Cool the obliterated hanko static field down through crimson embers to pure black."""
-    if tick >= FADEOUT_TICKS - 2:
+    """Let the final handful of glowing rice-paper embers drift gently upward and cool to pure black."""
+    if tick >= FADEOUT_TICKS - 3:
         return
-    p = min(1.0, tick / max(1, FADEOUT_TICKS - 3))
-
-    if p < 0.28:
-        bg_palette = (HANKO_RED, VERMILION, CINNABAR, LACQUER, CREAM, EMBER_DARK)
-        tear_palette = (HANKO_RED, VERMILION, CINNABAR, DEEP_RED)
-    elif p < 0.62:
-        bg_palette = (CINNABAR, CRIMSON, LACQUER, DEEP_RED, EMBER_DARK)
-        tear_palette = (LACQUER, DEEP_RED, EMBER_DARK)
-    else:
-        bg_palette = (DEEP_RED, EMBER_DARK, EMBER_ASH)
-        tear_palette = (EMBER_DARK, EMBER_ASH)
-
-    scatter = ((1.0 - p) ** 1.55) * 0.13
-    tear_bands = 2 if p < 0.30 else (1 if p < 0.65 else 0)
-    _tanukura_glitch_field(
+    p = min(1.0, tick / max(1, FADEOUT_TICKS - 4))
+    stage = _stage_height(canvas)
+    x0, x1, _y0, _y1 = _washi_sheet_bounds(canvas)
+    count = max(0, int(round(10 * ((1.0 - p) ** 1.35))))
+    if count <= 0:
+        return
+    _draw_rising_embers(
         canvas,
-        tick,
-        density=scatter,
-        tear_bands=tear_bands,
-        palette=bg_palette,
-        tear_palette=tear_palette,
-        tear_coverage=max(0.12, 0.50 * (1.0 - p)),
-        seed_offset=823,
+        HANKO_TICKS + tick,
+        x0=x0,
+        x1=x1,
+        y_min=0.0,
+        y_max=float(max(1, stage - 1)),
+        count=count,
+        fade=p,
     )
 
 
@@ -934,38 +988,32 @@ def tanukura_caption(canvas: object, tick: int) -> None:
 
     if finale_tick < _FADEOUT_START:
         local = finale_tick - _HANKO_START
-        rng = random.Random(local * 53 + 11)
+        mid = (len(CAPTION) - 1) / 2.0
         for index, glyph in enumerate(CAPTION):
             if glyph == " ":
                 continue
-            if local < 28:
-                colour = CREAM if (local in (0, 1) and rng.random() < 0.4) else HANKO_RED
-                canvas.put(left + index, row, glyph, colour)
-            else:
-                # Glitch caption along with the hanko obliteration shockwave!
-                p_ob = (local - 28) / max(1, HANKO_TICKS - 29)
-                out_g = rng.choice("░▒▓") if rng.random() < 0.18 + 0.35 * p_ob else glyph
-                colour = rng.choice((HANKO_RED, VERMILION, CREAM, CINNABAR)) if rng.random() < 0.5 else HANKO_RED
-                canvas.put(left + index, row, out_g, colour)
+            if local < 22:
+                canvas.put(left + index, row, glyph, HANKO_RED)
+            elif local < 50:
+                # Caption cleanly catches fire from center outward as the bottom of the rice paper ignites.
+                p_burn = (local - 22) / 27.0
+                dist = abs(index - mid) / max(1.0, mid)
+                delta = dist - (p_burn * 1.35)
+                if delta > 0.22:
+                    canvas.put(left + index, row, glyph, HANKO_RED)
+                elif delta > 0.05:
+                    canvas.put(left + index, row, glyph, PAPER_SCORCH)
+                elif delta > -0.10:
+                    canvas.put(left + index, row, glyph, FLAME_GOLD)
+                elif delta > -0.24:
+                    canvas.put(left + index, row, "▒", FLAME_ORANGE)
+                elif delta > -0.38:
+                    canvas.put(left + index, row, "·", EMBER_DARK)
+            # After tick 50 the bottom has cleanly burned away; caption stays clear.
         return
 
-    local = finale_tick - _FADEOUT_START
-    if local >= FADEOUT_TICKS - 2:
-        return
-    p = min(1.0, local / max(1, FADEOUT_TICKS - 3))
-    for index, glyph in enumerate(CAPTION):
-        if glyph == " ":
-            continue
-        life = 0.15 + random.Random(index * 59 + 3).random() * 0.72
-        if p > life:
-            continue
-        age = p / life
-        if age < 0.45:
-            canvas.put(left + index, row, glyph, CINNABAR)
-        elif age < 0.75:
-            canvas.put(left + index, row, glyph, DEEP_RED)
-        else:
-            canvas.put(left + index, row, "░", EMBER_DARK)
+    # During fadeout the caption has already burned away cleanly with the bottom of the rice paper.
+    return
 
 
 AUDIO_SAMPLE_RATE = 22050

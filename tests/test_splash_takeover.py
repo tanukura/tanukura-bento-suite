@@ -160,37 +160,45 @@ def test_the_wordmark_is_underlined_once_settled() -> None:
     assert row[mark.left : mark.left + mark.width] == "─" * mark.width
 
 
-def test_hanko_seal_obliterates_inside_outward_into_static() -> None:
-    """The vermilion 狸蔵 hanko seal stamps in, obliterates inside-outward, and dissolves into static."""
+def test_hanko_seal_burns_upward_like_washi_rice_paper() -> None:
+    """The vermilion 狸蔵 hanko seal stamps onto washi rice paper and burns cleanly upward into embers."""
     locked = FakeCanvas(79, 24)
     takeover.tanukura_finale(locked, takeover._HANKO_START + 8)
     sealed_cells = takeover._hanko_cells(locked)
     inner_coords = {(x, y) for x, y, r, *_ in sealed_cells if r < 0.50}
     ring_coords = {(x, y) for x, y, r, _, _, is_ring in sealed_cells if is_ring}
     assert inner_coords and ring_coords
-    # Locked hanko seal renders both core and rim solid in vermilion lacquer + carved cream `狸 倉`.
+    # Locked hanko seal renders solid vermilion lacquer + carved cream `狸 倉` on warm washi rice paper.
     assert all(locked.cells[pt][0] == "█" for pt in inner_coords)
     assert all(locked.cells[pt][0] == "█" for pt in ring_coords)
     assert any(col == takeover.HANKO_RED for _, col in locked.cells.values())
     assert any(col == takeover.CREAM for _, col in locked.cells.values())
+    assert any(col == takeover.WASHI_PAPER for _, col in locked.cells.values())
     styled = takeover._hanko_styled_cells(locked)
     glyph_xs = [x for x, _y, _r, _dx, _dy, _rim, kind in styled if kind == "glyph"]
     mid_x = locked.width // 2
     assert any(x < mid_x for x in glyph_xs) and any(x > mid_x for x in glyph_xs)
 
-    # Mid-obliteration: inner core (`r < 0.50`) is already obliterated while outer ring still holds solid `█`!
+    # Mid-burn: bottom of the Hanko has burned cleanly away while the top still holds solid `█`,
+    # separated by a glowing golden/orange flame rim (and zero scraggly glitch punctuation).
     mid = FakeCanvas(79, 24)
-    takeover.tanukura_finale(mid, takeover._HANKO_START + 38)
-    intact_inner = sum(1 for pt in inner_coords if mid.cells.get(pt, (" ", ""))[0] == "█")
-    intact_ring = sum(1 for pt in ring_coords if mid.cells.get(pt, (" ", ""))[0] == "█")
-    assert intact_inner / len(inner_coords) < 0.30
-    assert intact_ring / len(ring_coords) > 0.75
+    takeover.tanukura_finale(mid, takeover._HANKO_START + 52)
+    top_pts = {(x, y) for x, y, *_ in sealed_cells if y <= 6}
+    bot_pts = {(x, y) for x, y, *_ in sealed_cells if y >= 15}
+    assert top_pts and bot_pts
+    intact_top = sum(1 for pt in top_pts if mid.cells.get(pt, (" ", ""))[0] == "█")
+    intact_bot = sum(1 for pt in bot_pts if mid.cells.get(pt, (" ", ""))[0] == "█")
+    assert intact_top / len(top_pts) > 0.70
+    assert intact_bot / len(bot_pts) < 0.25
+    assert any(col in (takeover.FLAME_WHITE, takeover.FLAME_GOLD, takeover.FLAME_ORANGE) for _, col in mid.cells.values())
+    assert not any(g in "<>[]{}01#/\\|" for g, _ in mid.cells.values())
 
-    # Late hanko phase dissolves completely into full-stage static before fading to black.
-    storm = FakeCanvas(79, 24)
-    takeover.tanukura_finale(storm, takeover._HANKO_START + 66)
-    assert storm.cells
-    assert any(g in takeover.NOISE for g, _ in storm.cells.values())
+    # Late burn: the rice paper & Hanko have finished burning past the top, leaving only gentle rising embers.
+    late = FakeCanvas(79, 24)
+    takeover.tanukura_finale(late, takeover._HANKO_START + 74)
+    assert late.cells
+    assert len(late.cells) < len(locked.cells) // 4
+    assert not any(g in "<>[]{}01#/\\|" for g, _ in late.cells.values())
 
 
 def test_the_finale_glitch_fades_out_to_blank() -> None:
