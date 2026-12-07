@@ -79,6 +79,11 @@ _DRAWER_RESULT_TO_SFX: dict[str, str] = {
     "eject": "eject",
     "edit": "edit",
     "blasted": "blast",
+    "download-start": "boot",
+    "download-paused": "edit",
+    "download-resumed": "select",
+    "download-cancel": "shutdown",
+    "download-dismiss": "back",
     "noop": "noop",
 }
 

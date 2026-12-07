@@ -74,6 +74,7 @@ from tanukura_bento.code_puppy.cartridge_runtime import (
     refresh_remote_host_models_async,
     shared_cartridge_library,
     shutdown_cartridge_async,
+    stage_active_cheat_code,
 )
 from tanukura_bento.code_puppy.catalog import load_config, save_config, stop_spawned_hubs
 from tanukura_bento.code_puppy.chat_tui import ChatFrame
@@ -402,30 +403,54 @@ def current_frame() -> ChatFrame:
         saved_ratio = load_drawer_ratio()
         library = shared_cartridge_library()
         models, targets = discover_catalog_models_and_targets()
-        deck = ConsoleDeckState(
-            library,
-            on_boot=boot_cartridge_async,
-            on_shutdown=shutdown_cartridge_async,
-            on_cheat_swap=hotswap_cheat_code_async,
-        )
-        tts = TtsPanel(deck, preview_provider=build_cheat_braille_preview)
+        deck: ConsoleDeckState
         rom_genie: RomGeniePanel
 
-        def _on_download_models(cart: Any, cheat: Any, plan: Any) -> str:
+        def _on_start_download_job(cart: Any, cheat: Any, job: Any) -> None:
             def _progress(msg: str) -> None:
                 rom_genie.status_message = msg
 
             def _done(res: Any) -> None:
                 rom_genie.last_pipeline_plan = res
                 rom_genie.status_message = res.summary
+                deck.cheat_status = res.summary
+                try:
+                    staged = stage_active_cheat_code(cart, cheat)
+                    raw_warns = staged.get("warnings")
+                    deck.host_warnings = tuple(str(w) for w in raw_warns) if isinstance(raw_warns, list) else ()
+                    if not deck.host_warnings and deck.booted and deck.inserted is not None and deck.inserted.cart_id == cart.cart_id:
+                        present = int(staged.get("models_present") or 0)
+                        total = int(staged.get("models_total") or 0)
+                        if total > 0:
+                            deck.set_boot_result(True, "ok", f"{cart.name} ONLINE · {present}/{total} models · {cheat.code}")
+                except Exception:  # noqa: BLE001
+                    pass
 
             download_verify_and_link_models_async(
                 cart,
                 cheat,
-                plan,
+                job.plan,
+                job=job,
                 on_progress=_progress,
                 on_complete=_done,
             )
+
+        deck = ConsoleDeckState(
+            library,
+            on_boot=boot_cartridge_async,
+            on_shutdown=shutdown_cartridge_async,
+            on_cheat_swap=hotswap_cheat_code_async,
+            on_resolve_models=resolve_and_link_cheat_models,
+            on_start_download=_on_start_download_job,
+        )
+        tts = TtsPanel(deck, preview_provider=build_cheat_braille_preview)
+
+        def _on_download_models(cart: Any, cheat: Any, plan: Any) -> str:
+            from tanukura_tui.rom_genie import ModelDownloadJob
+
+            job = ModelDownloadJob.from_plan(cart.cart_id, cart.name, cheat.code, cheat.name, plan)
+            deck.download_job = job
+            _on_start_download_job(cart, cheat, job)
             return f"★ Downloading {len(plan.missing_items)} model(s) -> cipher-crest SHA-256 -> hard-link…"
 
         rom_genie = RomGeniePanel(

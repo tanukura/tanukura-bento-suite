@@ -313,3 +313,158 @@ def test_stage1_expands_local_template_subgraphs_and_links_compatible_revisions(
     assert os.path.samefile(vault_diff, comfy / "models" / "diffusion_models" / "anima-preview3-base.safetensors")
     assert "compatible" in plan.items[0].message
 
+
+def test_stage2_streaming_download_supports_pause_http_range_resume_and_cancel(tmp_path: Path) -> None:
+    """Real loopback HTTP Range server verifies live %, Pause/Resume via 206 Partial Content, and instant Cancel."""
+    import http.server
+    import threading
+    import time
+
+    from tanukura_tui.rom_genie import ModelDownloadJob
+
+    payload = bytes(i % 251 for i in range(1024)) * 1024  # 1 MiB deterministic payload (4 x 256 KiB chunks)
+    expected_sha = hashlib.sha256(payload).hexdigest()
+    range_headers_seen: list[str] = []
+    pause_gate = threading.Event()
+    first_chunk_sent = threading.Event()
+
+    class _RangeHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_GET(self):  # noqa: N802
+            rng = self.headers.get("Range")
+            start = 0
+            if rng and rng.startswith("bytes="):
+                range_headers_seen.append(rng)
+                start = int(rng.split("=", 1)[1].split("-", 1)[0] or 0)
+                body = payload[start:]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+            else:
+                body = payload
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+
+            # Stream in 256 KiB slices with a brief pace so pause/cancel triggers mid-flight
+            pos = 0
+            while pos < len(body):
+                piece = body[pos : pos + 256 * 1024]
+                try:
+                    self.wfile.write(piece)
+                    self.wfile.flush()
+                except OSError:
+                    return
+                pos += len(piece)
+                if start == 0 and pos == 256 * 1024:
+                    first_chunk_sent.set()
+                    pause_gate.wait(timeout=2.0)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RangeHandler)
+    port = srv.server_address[1]
+    srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    srv_thread.start()
+
+    try:
+        # -- Case 1: Pause mid-stream -> HTTP Range resume -> verified & hard-linked --
+        vault = tmp_path / "vault_resume"
+        comfy = tmp_path / "comfy_resume"
+        vault.mkdir()
+        (comfy / "models").mkdir(parents=True)
+        receipt = tmp_path / "state" / "resume.json"
+
+        dep = CheatModelDep(
+            "anima_lora.safetensors",
+            "loras",
+            url=f"http://127.0.0.1:{port}/anima_lora.safetensors",
+            size_gb=0.001,
+        )
+        cart = builtin_easel_comfyui()
+        cheat = _sample_cheat(dep)
+        plan = resolve_and_link_cheat_models(cart, cheat, comfyui_dir=comfy, vault_root=vault, headroom_gb=0.0, state_path=receipt)
+        job = ModelDownloadJob.from_plan(cart.cart_id, cart.name, cheat.code, cheat.name, plan)
+        job.begin_download()
+
+        out_box: list[object] = []
+
+        def _run_resume():
+            res = download_verify_and_link_models(
+                cart,
+                cheat,
+                plan,
+                comfyui_dir=comfy,
+                vault_root=vault,
+                headroom_gb=0.0,
+                hf_sha_lookup=lambda _u, _fn: (expected_sha, len(payload)),
+                verifier=verify_file_with_cipher_crest,
+                job=job,
+                state_path=receipt,
+            )
+            out_box.append(res)
+
+        t = threading.Thread(target=_run_resume, daemon=True)
+        t.start()
+        assert first_chunk_sent.wait(timeout=3.0)
+        assert job.pause()
+        pause_gate.set()
+        time.sleep(0.15)
+        assert job.is_paused
+        assert job.resume()
+        t.join(timeout=10.0)
+        assert len(out_box) == 1
+        res = out_box[0]
+        assert res.items[0].status == "downloaded_verified"
+        assert res.items[0].actual_sha256 == expected_sha
+        assert job.stage == "completed"
+        assert range_headers_seen, "Resuming after pause should issue an HTTP Range request"
+        assert (vault / "loras" / "anima_lora.safetensors").read_bytes() == payload
+        assert os.path.samefile(vault / "loras" / "anima_lora.safetensors", comfy / "models" / "loras" / "anima_lora.safetensors")
+
+        # -- Case 2: Cancel mid-stream -> cleans up .part cleanly --
+        first_chunk_sent.clear()
+        pause_gate.clear()
+        vault2 = tmp_path / "vault_cancel"
+        comfy2 = tmp_path / "comfy_cancel"
+        vault2.mkdir()
+        (comfy2 / "models").mkdir(parents=True)
+        receipt2 = tmp_path / "state" / "cancel.json"
+
+        plan2 = resolve_and_link_cheat_models(cart, cheat, comfyui_dir=comfy2, vault_root=vault2, headroom_gb=0.0, state_path=receipt2)
+        job2 = ModelDownloadJob.from_plan(cart.cart_id, cart.name, cheat.code, cheat.name, plan2)
+        job2.begin_download()
+        out_box2: list[object] = []
+
+        def _run_cancel():
+            res2 = download_verify_and_link_models(
+                cart,
+                cheat,
+                plan2,
+                comfyui_dir=comfy2,
+                vault_root=vault2,
+                headroom_gb=0.0,
+                hf_sha_lookup=lambda _u, _fn: (expected_sha, len(payload)),
+                verifier=verify_file_with_cipher_crest,
+                job=job2,
+                state_path=receipt2,
+            )
+            out_box2.append(res2)
+
+        t2 = threading.Thread(target=_run_cancel, daemon=True)
+        t2.start()
+        assert first_chunk_sent.wait(timeout=3.0)
+        assert job2.cancel()
+        pause_gate.set()
+        t2.join(timeout=10.0)
+        assert len(out_box2) == 1
+        assert out_box2[0].items[0].status == "cancelled"
+        assert job2.stage == "cancelled"
+        assert not (vault2 / "loras" / ".anima_lora.safetensors.part").exists()
+        assert not (vault2 / "loras" / "anima_lora.safetensors").exists()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+

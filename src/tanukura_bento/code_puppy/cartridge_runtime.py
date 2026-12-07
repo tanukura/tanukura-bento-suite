@@ -1257,10 +1257,12 @@ def resolve_effective_cheat_models(
     *,
     comfyui_dir: Path | None = None,
 ) -> tuple[CheatModelDep, ...]:
-    """Return concrete `CheatModelDep` entries for `cheat`, expanding family stubs from local ComfyUI templates."""
+    """Return concrete `CheatModelDep` entries for `cheat`, expanding family stubs & missing URLs from local ComfyUI templates."""
     if cheat is None:
         return ()
-    if cheat.models and any("." in (m.name or "") for m in cheat.models):
+    has_concrete = bool(cheat.models and any("." in (m.name or "") for m in cheat.models))
+    missing_urls = bool(has_concrete and any(not (m.url or "").strip() for m in cheat.models))
+    if has_concrete and not missing_urls:
         return cheat.models
     tid = (cheat.template_id or "").strip().lower()
     if not tid:
@@ -1271,21 +1273,40 @@ def resolve_effective_cheat_models(
     cache_key = (str(root.resolve()).lower(), tid)
     with _TEMPLATE_DEPS_CACHE_LOCK:
         cached = _TEMPLATE_DEPS_CACHE.get(cache_key)
-    if cached is not None:
+    if cached is None:
+        jpath = _index_local_comfyui_template_jsons(root).get(tid)
+        extracted: list[CheatModelDep] = []
+        if jpath is not None and jpath.is_file():
+            try:
+                raw = json.loads(jpath.read_text(encoding="utf-8", errors="replace"))
+                _extract_models_from_template_obj(raw, extracted, set())
+            except (OSError, ValueError):
+                extracted = []
+        cached = tuple(extracted)
+        with _TEMPLATE_DEPS_CACHE_LOCK:
+            _TEMPLATE_DEPS_CACHE[cache_key] = cached
+
+    if not has_concrete:
         return cached if cached else cheat.models
 
-    jpath = _index_local_comfyui_template_jsons(root).get(tid)
-    extracted: list[CheatModelDep] = []
-    if jpath is not None and jpath.is_file():
-        try:
-            raw = json.loads(jpath.read_text(encoding="utf-8", errors="replace"))
-            _extract_models_from_template_obj(raw, extracted, set())
-        except (OSError, ValueError):
-            extracted = []
-    result = tuple(extracted)
-    with _TEMPLATE_DEPS_CACHE_LOCK:
-        _TEMPLATE_DEPS_CACHE[cache_key] = result
-    return result if result else cheat.models
+    # Enrich any concrete CheatModelDep missing a download URL using local template metadata.
+    if not cached:
+        return cheat.models
+    url_by_name = {m.name.lower(): m.url for m in cached if m.url}
+    enriched: list[CheatModelDep] = []
+    for dep in cheat.models:
+        if not dep.url and dep.name.lower() in url_by_name:
+            enriched.append(
+                CheatModelDep(
+                    name=dep.name,
+                    directory=dep.directory,
+                    url=url_by_name[dep.name.lower()],
+                    size_gb=dep.size_gb,
+                )
+            )
+        else:
+            enriched.append(dep)
+    return tuple(enriched)
 
 
 def _walk_model_filenames(root: Path, *, max_depth: int = 5) -> set[str]:
@@ -1939,6 +1960,8 @@ def boot_cartridge_async(spec: CartridgeSpec, deck: ConsoleDeckState) -> None:
             staged = stage_active_cheat_code(spec, spec.active_cheat)
             raw_warns = staged.get("warnings")
             deck.host_warnings = tuple(str(w) for w in raw_warns) if isinstance(raw_warns, list) else ()
+            if spec.application == "comfyui" and spec.active_cheat is not None:
+                deck.check_active_manifest(spec=spec, cheat=spec.active_cheat, force=False)
 
             # 4. Sync active workspace repo to the Bridge + reset stale Cart/stream counters + route Code Puppy.
             try:
@@ -2013,6 +2036,8 @@ def hotswap_cheat_code_async(spec: CartridgeSpec, cheat: CheatCode, deck: Consol
                                 _ensure_lmstudio_model(eff_role, reload_if_loaded=True)
             raw_warns = staged.get("warnings")
             deck.host_warnings = tuple(str(w) for w in raw_warns) if isinstance(raw_warns, list) else ()
+            if spec.application == "comfyui":
+                deck.check_active_manifest(spec=active_spec, cheat=cheat, force=False)
             present = int(staged.get("models_present") or 0)
             total = int(staged.get("models_total") or 0)
             params_tag = cheat.llm_params_summary() if spec.application != "comfyui" else ""

@@ -38,6 +38,7 @@ from tanukura_tui.compute import DiskVolume
 from tanukura_tui.rom_genie import (
     CheatCode,
     CheatModelDep,
+    ModelDownloadJob,
     ModelPipelinePlan,
     ModelResolutionItem,
 )
@@ -71,6 +72,39 @@ __all__ = [
 
 DEFAULT_HEADROOM_GB = 2.0
 _GIB = float(1024**3)
+_DOWNLOAD_CHUNK_BYTES = 256 * 1024  # 256 KiB chunks -> sub-20ms pause/cancel responsiveness & smooth % bar
+_VAULT_SUBDIR_MAP: dict[str, str] = {
+    "diffusion_models": "diffusion/models",
+    "unet": "diffusion/models",
+    "checkpoints": "diffusion/sdxl",
+    "text_encoders": "encoders",
+    "clip": "encoders",
+    "upscale_models": "upscalers",
+    "vae": "vae",
+    "loras": "loras",
+    "controlnet": "controlnet",
+    "embeddings": "embeddings",
+    "clip_vision": "clip_vision",
+    "background_removal": "background_removal",
+    "geometry_estimation": "geometry_estimation",
+    "model_patches": "model_patches",
+}
+
+
+class _DownloadCancelledError(Exception):
+    """Raised internally when the user cancels an active `ModelDownloadJob`."""
+
+
+def _vault_subdir_for_comfy_dir(directory: str, vault_root: Path | None = None) -> Path:
+    """Map a ComfyUI `models/<dir>` onto `model-mapper`'s vault taxonomy when present, else keep `<dir>`."""
+    clean = (directory or "diffusion_models").strip().strip("/\\").lower()
+    use_mm = vault_root is not None and (
+        (vault_root / "model-mapper.yaml").is_file() or (vault_root / "diffusion").is_dir()
+    )
+    if use_mm:
+        mapped = _VAULT_SUBDIR_MAP.get(clean, clean or "diffusion/models")
+        return Path(*mapped.split("/"))
+    return Path(clean or "diffusion_models")
 _HF_URL_RE = re.compile(
     r"^https?://(?:www\.)?huggingface\.co/([^/]+/[^/]+)/(?:resolve|blob)/([^/]+)/(.+?)(?:\?.*)?$",
     re.IGNORECASE,
@@ -725,7 +759,7 @@ def resolve_and_link_cheat_models(
                 dep=dep,
                 status="missing",
                 target_path=str(target) if c_models is not None else "",
-                vault_path=str(v_root / dep.directory / dep.name),
+                vault_path=str(v_root / _vault_subdir_for_comfy_dir(dep.directory, v_root) / dep.name),
                 size_gb=est_gb,
                 message="not in vault — download required",
             )
@@ -772,23 +806,103 @@ def resolve_and_link_cheat_models(
     return plan
 
 
-def _stream_download_url(url: str, part_path: Path, *, timeout: float = 60.0) -> int:
-    """Download `url` to `part_path` in 4 MiB chunks with optional Hugging Face auth token."""
-    headers = {"User-Agent": "tanukura-rom-genie/0.1.0"}
-    tok = _hf_token()
-    if tok and "huggingface.co" in url.lower():
-        headers["Authorization"] = f"Bearer {tok}"
-    req = urllib.request.Request(url, headers=headers)
+def _stream_download_url(
+    url: str,
+    part_path: Path,
+    *,
+    timeout: float = 60.0,
+    job: ModelDownloadJob | None = None,
+    file_index: int = 0,
+    expected_bytes: int = 0,
+) -> int:
+    """Download `url` to `part_path` in 256 KiB chunks with live `%`, speed, HTTP Range resume on pause, and instant cancel."""
     part_path.parent.mkdir(parents=True, exist_ok=True)
     written = 0
-    with urllib.request.urlopen(req, timeout=timeout) as resp, part_path.open("wb") as out:
-        while True:
-            chunk = resp.read(4 * 1024 * 1024)
-            if not chunk:
-                break
-            out.write(chunk)
-            written += len(chunk)
-    return written
+    total_bytes = max(0, int(expected_bytes or 0))
+    ewma_bps = 0.0
+    last_ts = time.monotonic()
+    last_bytes = 0
+
+    while True:
+        if job is not None:
+            if job.is_cancelled:
+                raise _DownloadCancelledError("cancelled by user")
+            if not job.wait_if_paused():
+                raise _DownloadCancelledError("cancelled while paused")
+
+        headers = {"User-Agent": "tanukura-rom-genie/0.1.0"}
+        tok = _hf_token()
+        if tok and "huggingface.co" in url.lower():
+            headers["Authorization"] = f"Bearer {tok}"
+
+        resume_from = written if (written > 0 and part_path.is_file()) else 0
+        if resume_from > 0:
+            headers["Range"] = f"bytes={resume_from}-"
+
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status_code = int(getattr(resp, "status", 200) or 200)
+            clen = int(resp.headers.get("Content-Length") or 0)
+            if resume_from > 0 and status_code == 206:
+                mode = "ab"
+                if clen > 0:
+                    total_bytes = max(total_bytes, resume_from + clen)
+            else:
+                mode = "wb"
+                written = 0
+                if clen > 0:
+                    total_bytes = clen
+
+            if job is not None:
+                job.update_file(
+                    file_index,
+                    stage="downloading",
+                    status="downloading",
+                    bytes_done=written,
+                    bytes_total=total_bytes,
+                    speed_bps=ewma_bps,
+                    message="downloading…",
+                )
+
+            last_ts = time.monotonic()
+            last_bytes = written
+            paused_mid_stream = False
+
+            with part_path.open(mode) as out:
+                while True:
+                    if job is not None:
+                        if job.is_cancelled:
+                            raise _DownloadCancelledError("cancelled by user")
+                        if job.is_paused:
+                            out.flush()
+                            paused_mid_stream = True
+                            break
+                    chunk = resp.read(_DOWNLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    written += len(chunk)
+                    now = time.monotonic()
+                    dt = now - last_ts
+                    if dt >= 0.12 or (total_bytes > 0 and written >= total_bytes):
+                        inst_bps = (written - last_bytes) / max(dt, 1e-3)
+                        ewma_bps = inst_bps if ewma_bps <= 0.0 else (0.35 * inst_bps + 0.65 * ewma_bps)
+                        last_ts = now
+                        last_bytes = written
+                        if job is not None:
+                            job.update_file(
+                                file_index,
+                                stage="downloading",
+                                status="downloading",
+                                bytes_done=written,
+                                bytes_total=total_bytes,
+                                speed_bps=ewma_bps,
+                                message="downloading…",
+                            )
+            if paused_mid_stream:
+                # Close socket cleanly while paused; on Resume the outer loop reopens with HTTP Range!
+                continue
+            return written
 
 
 def download_verify_and_link_models(
@@ -803,9 +917,13 @@ def download_verify_and_link_models(
     hf_sha_lookup: Callable[[str, str], tuple[str, int]] | None = None,
     verifier: Callable[[Path, str | None], tuple[bool, str, str]] | None = None,
     on_progress: Callable[[str], None] | None = None,
+    job: ModelDownloadJob | None = None,
     state_path: Path | None = None,
 ) -> ModelPipelinePlan:
-    """Stage 2 (after user confirms): check disk -> download to vault -> `cipher-crest` SHA256 -> hard-link."""
+    """Stage 2 (after user confirms): check disk -> download to vault -> `cipher-crest` SHA256 -> hard-link.
+
+    Supports live `ModelDownloadJob` byte-level progress, Pause/Resume (HTTP Range), and instant Cancel.
+    """
     active_plan = (
         plan
         if plan is not None
@@ -825,7 +943,6 @@ def download_verify_and_link_models(
         else resolve_comfyui_models_dir(comfyui_dir)
     )
 
-    dl_fn = downloader if downloader is not None else _stream_download_url
     sha_fn = (
         hf_sha_lookup
         if hf_sha_lookup is not None
@@ -869,20 +986,40 @@ def download_verify_and_link_models(
             summary=f"⚠ Download blocked: insufficient space ({free_gb:.1f}G free < {active_plan.required_download_gb + headroom_gb:.1f}G)",
         )
         _persist_pipeline_receipt(blocked, stage="insufficient_space", state_path=state_path)
+        if job is not None:
+            job.finish("insufficient_space", blocked.summary, result_plan=blocked)
         return blocked
 
     updated: list[ModelResolutionItem] = []
     verified_count = 0
     failed_count = 0
+    cancelled = False
 
-    for item in active_plan.items:
+    for idx, item in enumerate(active_plan.items):
         if not item.needs_download:
             updated.append(item)
+            continue
+
+        if job is not None and (job.is_cancelled or not job.wait_if_paused()):
+            cancelled = True
+            updated.append(
+                ModelResolutionItem(
+                    dep=item.dep,
+                    status="cancelled",
+                    target_path=item.target_path,
+                    vault_path=item.vault_path,
+                    size_gb=item.size_gb,
+                    message="cancelled by user",
+                )
+            )
             continue
 
         dep: CheatModelDep = item.dep
         if not dep.url:
             failed_count += 1
+            msg = "no download URL declared in template"
+            if job is not None:
+                job.update_file(idx, status="error", message=msg, detail=f"⚠ {dep.name}: {msg}")
             updated.append(
                 ModelResolutionItem(
                     dep=dep,
@@ -890,24 +1027,42 @@ def download_verify_and_link_models(
                     target_path=item.target_path,
                     vault_path=item.vault_path,
                     size_gb=item.size_gb,
-                    message="no download URL declared in template",
+                    message=msg,
                 )
             )
             continue
 
-        vault_dest = v_root / dep.directory / dep.name
+        vault_dest = v_root / _vault_subdir_for_comfy_dir(dep.directory, v_root) / dep.name
         part_path = vault_dest.with_name(f".{vault_dest.name}.part")
         if on_progress is not None:
             on_progress(f"Querying HF SHA-256 & downloading {dep.name}…")
+        if job is not None:
+            job.update_file(
+                idx,
+                stage="downloading",
+                status="downloading",
+                message="fetching HF metadata…",
+                detail=f"Fetching Hugging Face SHA-256 & size for {dep.name}…",
+            )
 
         expected_sha, remote_bytes = sha_fn(dep.url, dep.name)
         remote_gb = (remote_bytes / _GIB) if remote_bytes > 0 else dep.size_gb
+        if job is not None and remote_bytes > 0:
+            job.update_file(
+                idx,
+                bytes_total=remote_bytes,
+                sha256_prefix=expected_sha[:12],
+                detail=f"Downloading {dep.name}…",
+            )
 
         # Per-file live space guard (handles templates where size_gb was 0 in metadata!)
         live_vols, _, _ = probe_system_storage(vault_root=v_root, comfyui_models_dir=c_models, use_cache=False)
         live_v = next((v for v in live_vols if v.model_vault), live_vols[0] if live_vols else None)
         if remote_gb > 0.0 and live_v is not None and not live_v.fits(remote_gb, headroom_gb=headroom_gb):
             failed_count += 1
+            msg = f"insufficient disk space ({live_v.free_gb:.1f}G free < {remote_gb + headroom_gb:.1f}G)"
+            if job is not None:
+                job.update_file(idx, status="insufficient_space", message=msg, detail=f"⚠ {dep.name}: {msg}")
             updated.append(
                 ModelResolutionItem(
                     dep=dep,
@@ -916,16 +1071,54 @@ def download_verify_and_link_models(
                     vault_path=str(vault_dest),
                     expected_sha256=expected_sha,
                     size_gb=round(remote_gb, 2),
-                    message=f"insufficient disk space ({live_v.free_gb:.1f}G free < {remote_gb + headroom_gb:.1f}G)",
+                    message=msg,
                 )
             )
             continue
 
         try:
-            dl_bytes = dl_fn(dep.url, part_path)
+            if downloader is not None:
+                if job is not None and (job.is_cancelled or not job.wait_if_paused()):
+                    raise _DownloadCancelledError("cancelled by user")
+                dl_bytes = downloader(dep.url, part_path)
+                if job is not None:
+                    if job.is_cancelled:
+                        raise _DownloadCancelledError("cancelled by user")
+                    job.update_file(
+                        idx,
+                        bytes_done=dl_bytes,
+                        bytes_total=max(remote_bytes, dl_bytes),
+                        message="downloaded",
+                    )
+            else:
+                dl_bytes = _stream_download_url(
+                    dep.url,
+                    part_path,
+                    job=job,
+                    file_index=idx,
+                    expected_bytes=remote_bytes,
+                )
+        except _DownloadCancelledError:
+            part_path.unlink(missing_ok=True)
+            cancelled = True
+            updated.append(
+                ModelResolutionItem(
+                    dep=dep,
+                    status="cancelled",
+                    target_path=item.target_path,
+                    vault_path=str(vault_dest),
+                    expected_sha256=expected_sha,
+                    size_gb=item.size_gb,
+                    message="cancelled by user",
+                )
+            )
+            continue
         except Exception as exc:  # noqa: BLE001
             part_path.unlink(missing_ok=True)
             failed_count += 1
+            msg = f"download failed: {exc}"
+            if job is not None:
+                job.update_file(idx, status="error", message=msg, detail=f"⚠ {dep.name}: {msg}")
             updated.append(
                 ModelResolutionItem(
                     dep=dep,
@@ -934,18 +1127,70 @@ def download_verify_and_link_models(
                     vault_path=str(vault_dest),
                     expected_sha256=expected_sha,
                     size_gb=item.size_gb,
-                    message=f"download failed: {exc}",
+                    message=msg,
+                )
+            )
+            continue
+
+        if job is not None and job.is_cancelled:
+            part_path.unlink(missing_ok=True)
+            cancelled = True
+            updated.append(
+                ModelResolutionItem(
+                    dep=dep,
+                    status="cancelled",
+                    target_path=item.target_path,
+                    vault_path=str(vault_dest),
+                    expected_sha256=expected_sha,
+                    size_gb=item.size_gb,
+                    message="cancelled by user",
                 )
             )
             continue
 
         if on_progress is not None:
             on_progress(f"Validating {dep.name} SHA-256 via cipher-crest…")
+        if job is not None:
+            job.update_file(
+                idx,
+                stage="verifying",
+                status="verifying",
+                bytes_done=dl_bytes,
+                bytes_total=max(remote_bytes, dl_bytes),
+                speed_bps=0.0,
+                message="verifying SHA-256 (cipher-crest)…",
+                detail=f"⛨ Validating {dep.name} SHA-256 via cipher-crest…",
+                verify_done=0,
+                verify_total=dl_bytes,
+            )
 
         ok_hash, actual_sha, hash_detail = verify_fn(part_path, expected_sha or None)
+        if job is not None and job.is_cancelled:
+            part_path.unlink(missing_ok=True)
+            cancelled = True
+            updated.append(
+                ModelResolutionItem(
+                    dep=dep,
+                    status="cancelled",
+                    target_path=item.target_path,
+                    vault_path=str(vault_dest),
+                    expected_sha256=expected_sha,
+                    size_gb=item.size_gb,
+                    message="cancelled by user",
+                )
+            )
+            continue
         if not ok_hash:
             part_path.unlink(missing_ok=True)
             failed_count += 1
+            if job is not None:
+                job.update_file(
+                    idx,
+                    status="hash_mismatch",
+                    message=hash_detail,
+                    sha256_prefix=actual_sha[:12],
+                    detail=f"⚠ {dep.name}: {hash_detail}",
+                )
             _publish_bento_model_event(
                 "model.quarantined",
                 {
@@ -996,6 +1241,18 @@ def download_verify_and_link_models(
         else:
             verified_count += 1
 
+        if job is not None:
+            job.update_file(
+                idx,
+                status=status_out,
+                bytes_done=vault_dest.stat().st_size,
+                bytes_total=vault_dest.stat().st_size,
+                sha256_prefix=actual_sha[:12],
+                message=link_note,
+                verify_done=dl_bytes,
+                verify_total=dl_bytes,
+            )
+
         updated.append(
             ModelResolutionItem(
                 dep=dep,
@@ -1013,13 +1270,19 @@ def download_verify_and_link_models(
     final_v = next((v for v in final_vols if v.model_vault), final_vols[0] if final_vols else None)
     final_free = final_v.free_gb if final_v is not None else free_gb
 
-    if failed_count == 0 and verified_count > 0:
+    if cancelled:
+        summary = f"✕ Download cancelled · {verified_count} completed before cancel"
+        stage_out = "cancelled"
+    elif failed_count == 0 and verified_count > 0:
         summary = f"★ Downloaded, cipher-crest SHA-256 verified & hard-linked {verified_count} model(s)"
+        stage_out = "completed"
     elif failed_count > 0:
         first_err = next((i.message for i in updated if i.status in ("hash_mismatch", "insufficient_space", "error")), "")
         summary = f"⚠ {verified_count} verified · {failed_count} failed ({first_err})"
+        stage_out = "failed"
     else:
         summary = "✓ All models already linked & verified"
+        stage_out = "completed"
 
     result = ModelPipelinePlan(
         cart_id=active_plan.cart_id,
@@ -1034,7 +1297,9 @@ def download_verify_and_link_models(
         items=tuple(updated),
         summary=summary,
     )
-    _persist_pipeline_receipt(result, stage="completed" if failed_count == 0 else "partial_failure", state_path=state_path)
+    _persist_pipeline_receipt(result, stage=stage_out, state_path=state_path)
+    if job is not None:
+        job.finish(stage_out, summary, result_plan=result)
     return result
 
 
@@ -1043,15 +1308,29 @@ def download_verify_and_link_models_async(
     cheat: CheatCode,
     plan: ModelPipelinePlan,
     *,
+    job: ModelDownloadJob | None = None,
     on_progress: Callable[[str], None] | None = None,
     on_complete: Callable[[ModelPipelinePlan], None] | None = None,
-) -> None:
+) -> ModelDownloadJob:
     """Run Stage 2 download + `cipher-crest` SHA-256 verification + hard-linking off the TUI thread."""
+    active_job = (
+        job
+        if job is not None
+        else ModelDownloadJob.from_plan(spec.cart_id, spec.name, cheat.code, cheat.name, plan)
+    )
+    active_job.begin_download()
 
     def _worker() -> None:
         with _PIPELINE_LOCK:
-            res = download_verify_and_link_models(spec, cheat, plan, on_progress=on_progress)
+            res = download_verify_and_link_models(
+                spec,
+                cheat,
+                plan,
+                on_progress=on_progress,
+                job=active_job,
+            )
             if on_complete is not None:
                 on_complete(res)
 
     threading.Thread(target=_worker, name="tanukura-model-pipeline", daemon=True).start()
+    return active_job
