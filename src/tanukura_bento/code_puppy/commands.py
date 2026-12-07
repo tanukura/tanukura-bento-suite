@@ -47,6 +47,7 @@ def format_help_overview() -> str:
         (
             ("api", "  /t api [delete|invoke|list|scan <url>|show <id>]  External API capability scanner & translator (api-atlas)"),
             ("bento", "  /t bento [events|open|ports|status]  Inspect Bento peers or launch Web Hub (:8760)"),
+            ("comfy", "  /t comfy [status|gen <prompt>|view [path]|outputs|nodes|start|stop]  ComfyUI ROM Genie runner & TUI Output Viewer"),
             ("dash", "  /t dash [--once]           Open live 2D Command Center Dashboard (or print snapshot with --once)"),
             ("disable", "  /t disable <id|all>        Disable a cartridge's LLM tools to save context tokens"),
             ("enable", "  /t enable <id|all>         Enable a cartridge's LLM tools & prompt (e.g. /t enable audio)"),
@@ -112,6 +113,116 @@ def format_status_report(puppy_home: Path | None = None, *, probe_bento: bool = 
             state = f"ONLINE ({svc['latency_ms']}ms)" if svc["online"] else "offline"
             lines.append(f"  :{svc['port']}  {svc['app_id']:<16} {state:<18} {svc['url']}")
     return "\n".join(lines)
+
+
+def handle_comfy_subcommand(args: Sequence[str]) -> str:
+    """Handle `/t comfy [status|gen <prompt>|view [path]|outputs|nodes|start|stop]`."""
+    from tanukura_bento.code_puppy.cartridge_runtime import _run_easel_comfyui
+    from tanukura_bento.code_puppy.comfyui_bridge import (
+        execute_comfyui_generation,
+        get_comfyui_status,
+        install_workflow_custom_nodes,
+        list_generated_outputs,
+        open_output_in_tui_viewer,
+    )
+
+    sub = args[0].lower() if args else "status"
+    rest = list(args[1:])
+
+    if sub in ("status", "info"):
+        st = get_comfyui_status()
+        state = f"● ONLINE ({st['endpoint']})" if st["online"] else f"○ offline ({st['endpoint']})"
+        gpu = st.get("gpu") or {}
+        gpu_line = (
+            f"  GPU: {gpu.get('name', '?')} ({gpu.get('vram_free_gb', 0):.1f}/{gpu.get('vram_total_gb', 0):.1f} GB free)"
+            if gpu
+            else "  GPU: (worker offline)"
+        )
+        ac = st.get("active_cheat")
+        cheat_line = (
+            f"  ROM Genie: {ac['code']} · {ac['name']} [{ac['placement']}] ({ac['template_id']})"
+            if isinstance(ac, dict)
+            else "  ROM Genie: (none armed)"
+        )
+        cli = st.get("comfy_cli") or {}
+        cli_line = (
+            f"  comfy-cli: ● {cli.get('version') or 'installed'} ({cli.get('path')})"
+            if cli.get("installed")
+            else "  comfy-cli: ○ not installed (optional for `comfy node install-deps`)"
+        )
+        lines = [
+            f"狸 ComfyUI Studio — {state}",
+            gpu_line,
+            cheat_line,
+            cli_line,
+        ]
+        for a in st.get("model_audits") or []:
+            lines.append(f"  Models: {a.get('summary', '')}")
+        return "\n".join(lines)
+
+    if sub in ("gen", "generate", "prompt", "run"):
+        prompt_text = " ".join(rest).strip()
+        if not prompt_text:
+            return "Usage: /t comfy gen <prompt text>  (runs active ROM Genie Cheat Code & opens TUI Output Viewer)"
+        res = execute_comfyui_generation(prompt_text, auto_open_viewer=True)
+        if not res.get("ok"):
+            return f"狸 ComfyUI: {res.get('error', 'generation failed')}"
+        subs = res.get("substitutions") or []
+        sub_note = f"\n  Auto-mapped vault weight: {', '.join(subs)}" if subs else ""
+        v_note = " · opened in TUI Output Viewer ([M] mode, [O] open full-res, [Esc] close)" if res.get("viewer_opened") else ""
+        return (
+            f"狸 ★ Generated ({res.get('cheat_code')} · {res.get('elapsed_s')}s · seed {res.get('seed')}){v_note}\n"
+            f"  File: {res.get('primary_file')}{sub_note}"
+        )
+
+    if sub in ("view", "viewer", "show"):
+        target = " ".join(rest).strip()
+        if not target:
+            recent = list_generated_outputs(limit=1)
+            if not recent:
+                return "狸 No generated ComfyUI outputs found yet. Run `/t comfy gen <prompt>` first."
+            target = str(recent[0].get("file_path") or "")
+        ok = open_output_in_tui_viewer(target)
+        return f"狸 Opened in TUI Output Viewer: {target}" if ok else f"狸 Could not open {target} in TUI viewer."
+
+    if sub in ("outputs", "gallery", "list"):
+        items = list_generated_outputs(limit=12)
+        if not items:
+            return "狸 No generated ComfyUI outputs recorded yet."
+        lines = [f"狸 Recent ComfyUI Outputs ({len(items)}):"]
+        for i, it in enumerate(items, 1):
+            code = f"[{it['cheat_code']}] " if it.get("cheat_code") else ""
+            lines.append(f"  {i:>2}. {code}{Path(it['file_path']).name}  ({it['file_path']})")
+        return "\n".join(lines)
+
+    if sub in ("nodes", "node"):
+        do_exec = "--execute" in rest
+        pkgs = " ".join(t for t in rest if t != "--execute")
+        res = install_workflow_custom_nodes(packages=pkgs, execute=do_exec)
+        if not res.get("ok"):
+            hint = f"\n  Install comfy-cli: {res['install_comfy_cli']}" if res.get("install_comfy_cli") else ""
+            return f"狸 ComfyUI Nodes: {res.get('error', 'failed')}{hint}"
+        if res.get("dry_run"):
+            return f"狸 Dry-run: `{res.get('planned_command')}` (add `--execute` to install)"
+        return f"狸 ComfyUI Nodes: {res.get('message') or res.get('output') or 'done'}"
+
+    if sub == "start":
+        ok_w, note_w = _run_easel_comfyui("start", "worker", timeout=90.0)
+        return f"狸 ComfyUI worker start: {'ONLINE' if ok_w else 'failed'} ({note_w})"
+
+    if sub == "stop":
+        ok_w, note_w = _run_easel_comfyui("stop", "worker", timeout=30.0)
+        return f"狸 ComfyUI worker stop: {'stopped' if ok_w else 'failed'} ({note_w})"
+
+    return (
+        "狸 ComfyUI Commands:\n"
+        "  /t comfy status               Check live GPU worker, active ROM Genie Cheat Code & comfy-cli\n"
+        "  /t comfy gen <prompt>         Generate with active Cheat Code & pull up in TUI Output Viewer\n"
+        "  /t comfy view [file]          Open latest (or specific) generated image in TUI Output Viewer\n"
+        "  /t comfy outputs              List recently generated ComfyUI outputs\n"
+        "  /t comfy nodes [--execute]    Check/install custom nodes via comfy-cli\n"
+        "  /t comfy start | stop         Start or stop the local RTX 5060 Ti ComfyUI worker"
+    )
 
 
 def handle_bento_subcommand(args: Sequence[str], *, open_browser: bool = True) -> str:
@@ -363,6 +474,9 @@ def handle_tanukura_command(
 
     if sub == "bento":
         return handle_bento_subcommand(rest)
+
+    if sub in ("comfy", "comfyui"):
+        return handle_comfy_subcommand(rest)
 
     if sub in ("workflows", "workflow", "next"):
         from tanukura_bento.code_puppy.workflows import handle_workflows_subcommand

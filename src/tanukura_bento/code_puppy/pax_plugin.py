@@ -1106,6 +1106,25 @@ def create_pax_plugin_class() -> type[Any]:
                 cap.tools = dict(getattr(ft, "tools", {}))
                 capabilities.append(cap)
 
+            # Register native ComfyUI Studio & ROM Genie chat tools whenever visual/image tools are enabled.
+            if enabled_map.get("chroma-canon", True) or enabled_map.get("comfyui", False):
+                with contextlib.suppress(Exception):
+                    from tanukura_bento.code_puppy.comfyui_bridge import (
+                        COMFYUI_AGENT_SYSTEM_PROMPT,
+                        register_comfyui_tools_on_target,
+                    )
+
+                    comfy_ft = ft_cls(id="tanukura_comfyui", instructions=COMFYUI_AGENT_SYSTEM_PROMPT)
+                    register_comfyui_tools_on_target(comfy_ft)
+                    comfy_cap = ts_cls(
+                        comfy_ft,
+                        id="comfyui-studio",
+                        description="ComfyUI Studio & ROM Genie: generate images/media, run subgraph workflows, manage comfy-cli nodes & open TUI Output Viewer",
+                        defer_loading=True,
+                    )
+                    comfy_cap.tools = dict(getattr(comfy_ft, "tools", {}))
+                    capabilities.append(comfy_cap)
+
             hooks = hooks_cls(id="tanukura-bento-hooks")
 
             @hooks.on.before_tool_execute

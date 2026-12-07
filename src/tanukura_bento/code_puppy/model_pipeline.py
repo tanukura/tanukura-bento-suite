@@ -875,6 +875,13 @@ def _stream_download_url(
                             raise _DownloadCancelledError("cancelled by user")
                         if job.is_paused:
                             out.flush()
+                            job.update_file(
+                                file_index,
+                                bytes_done=written,
+                                bytes_total=total_bytes,
+                                speed_bps=0.0,
+                                message="paused — resume via HTTP Range",
+                            )
                             paused_mid_stream = True
                             break
                     chunk = resp.read(_DOWNLOAD_CHUNK_BYTES)

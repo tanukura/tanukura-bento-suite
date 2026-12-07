@@ -10,16 +10,19 @@ from __future__ import annotations
 
 import functools
 import re
+import struct
+import zlib
 from pathlib import Path
 
-from tanukura_tui.braille_art import BraillePreview, render_triangulated_braille
+from tanukura_tui.braille_art import BraillePreview, render_halfblock_image, render_triangulated_braille
 from tanukura_tui.cartridge import CartridgeSpec
-from tanukura_tui.rom_genie import CheatCode
+from tanukura_tui.rom_genie import CheatCode, GeneratedOutput
 
 from tanukura_bento.code_puppy.cartridge_runtime import _easel_comfyui_dir
 
 __all__ = [
     "build_cheat_braille_preview",
+    "build_output_viewer_preview",
     "discover_comfyui_template_media_roots",
     "find_template_thumbnail",
 ]
@@ -153,3 +156,149 @@ def build_cheat_braille_preview(
     if thumb is None:
         return None
     return _render_image_file_cached(str(thumb), max(12, int(cols)), max(4, int(rows)))
+
+
+def _decode_png_rgb_stdlib(path_str: str) -> tuple[bytes, int, int] | None:
+    """Pure-stdlib decoder for standard 8-bit RGB/RGBA non-interlaced PNGs (ComfyUI SaveImage fallback when Pillow absent)."""
+    try:
+        raw = Path(path_str).read_bytes()
+        if len(raw) < 33 or raw[:8] != b"\x89PNG\r\n\x1a\n":
+            return None
+        pos = 8
+        width = height = bit_depth = color_type = interlace = 0
+        idat_chunks: list[bytes] = []
+        while pos + 8 <= len(raw):
+            length, ctype = struct.unpack(">I4s", raw[pos : pos + 8])
+            data = raw[pos + 8 : pos + 8 + length]
+            pos += 12 + length
+            if ctype == b"IHDR" and len(data) >= 13:
+                width, height, bit_depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", data[:13])
+            elif ctype == b"IDAT":
+                idat_chunks.append(data)
+            elif ctype == b"IEND":
+                break
+        if bit_depth != 8 or interlace != 0 or color_type not in (2, 6) or width <= 0 or height <= 0:
+            return None
+        bpp = 3 if color_type == 2 else 4
+        stride = width * bpp
+        decomp = zlib.decompress(b"".join(idat_chunks))
+        if len(decomp) < height * (stride + 1):
+            return None
+
+        prev = bytearray(stride)
+        rgb_out = bytearray(width * height * 3)
+        out_off = 0
+        in_off = 0
+        for _ in range(height):
+            flt = decomp[in_off]
+            in_off += 1
+            row = bytearray(decomp[in_off : in_off + stride])
+            in_off += stride
+            if flt == 1:
+                for i in range(bpp, stride):
+                    row[i] = (row[i] + row[i - bpp]) & 0xFF
+            elif flt == 2:
+                for i in range(stride):
+                    row[i] = (row[i] + prev[i]) & 0xFF
+            elif flt == 3:
+                for i in range(stride):
+                    a = row[i - bpp] if i >= bpp else 0
+                    row[i] = (row[i] + ((a + prev[i]) >> 1)) & 0xFF
+            elif flt == 4:
+                for i in range(stride):
+                    a = row[i - bpp] if i >= bpp else 0
+                    b = prev[i]
+                    c = prev[i - bpp] if i >= bpp else 0
+                    p = a + b - c
+                    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                    pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                    row[i] = (row[i] + pr) & 0xFF
+            prev = row
+            if bpp == 3:
+                rgb_out[out_off : out_off + stride] = row
+                out_off += stride
+            else:
+                for i in range(0, stride, 4):
+                    rgb_out[out_off] = row[i]
+                    rgb_out[out_off + 1] = row[i + 1]
+                    rgb_out[out_off + 2] = row[i + 2]
+                    out_off += 3
+        return bytes(rgb_out), width, height
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@functools.lru_cache(maxsize=64)
+def _render_output_file_cached(
+    path_str: str,
+    mtime_ns: int,
+    cols: int,
+    rows: int,
+    mode: str,
+) -> BraillePreview | None:
+    del mtime_ns
+    try:
+        from PIL import Image
+
+        with Image.open(path_str) as im:
+            rgb = im.convert("RGB")
+            if mode == "braille":
+                target_pw = max(8, cols * 2)
+                target_ph = max(8, rows * 4)
+                rgb.thumbnail((target_pw, target_ph), Image.Resampling.LANCZOS)
+                fit_cols = max(4, min(cols, (rgb.width + 1) // 2))
+                fit_rows = max(2, min(rows, (rgb.height + 3) // 4))
+                resized = rgb.resize((fit_cols * 2, fit_rows * 4), Image.Resampling.LANCZOS)
+                return render_triangulated_braille(
+                    resized.tobytes(),
+                    resized.width,
+                    resized.height,
+                    cols=fit_cols,
+                    rows=fit_rows,
+                    source_path=path_str,
+                )
+            # Default: crisp 24-bit Truecolor half-block (`▀`) preserving exact aspect ratio
+            max_px_w = max(8, cols)
+            max_px_h = max(4, rows * 2)
+            rgb.thumbnail((max_px_w, max_px_h), Image.Resampling.LANCZOS)
+            return render_halfblock_image(
+                rgb.tobytes(),
+                rgb.width,
+                rgb.height,
+                cols=cols,
+                rows=rows,
+                source_path=path_str,
+            )
+    except ImportError:
+        decoded = _decode_png_rgb_stdlib(path_str)
+        if decoded is None:
+            return None
+        rgb_bytes, w, h = decoded
+        if mode == "braille":
+            return render_triangulated_braille(rgb_bytes, w, h, cols=cols, rows=rows, source_path=path_str)
+        return render_halfblock_image(rgb_bytes, w, h, cols=cols, rows=rows, source_path=path_str)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def build_output_viewer_preview(
+    item: GeneratedOutput,
+    cols: int,
+    rows: int,
+    mode: str = "truecolor",
+) -> BraillePreview | None:
+    """Return a cached Truecolor half-block (`▀`) or 3-pt Braille preview for a generated ComfyUI output."""
+    p = Path(item.file_path) if item.file_path else None
+    if p is None or not p.is_file():
+        return None
+    try:
+        mtime_ns = p.stat().st_mtime_ns
+    except OSError:
+        mtime_ns = 0
+    return _render_output_file_cached(
+        str(p),
+        mtime_ns,
+        max(16, int(cols)),
+        max(6, int(rows)),
+        (mode or "truecolor").strip().lower(),
+    )

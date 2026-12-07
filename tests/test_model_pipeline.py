@@ -326,6 +326,7 @@ def test_stage2_streaming_download_supports_pause_http_range_resume_and_cancel(t
     expected_sha = hashlib.sha256(payload).hexdigest()
     range_headers_seen: list[str] = []
     pause_gate = threading.Event()
+    second_gate = threading.Event()
     first_chunk_sent = threading.Event()
 
     class _RangeHandler(http.server.BaseHTTPRequestHandler):
@@ -349,7 +350,7 @@ def test_stage2_streaming_download_supports_pause_http_range_resume_and_cancel(t
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
 
-            # Stream in 256 KiB slices with a brief pace so pause/cancel triggers mid-flight
+            # Stream in 256 KiB slices with gated pauses so pause/cancel triggers deterministically mid-flight
             pos = 0
             while pos < len(body):
                 piece = body[pos : pos + 256 * 1024]
@@ -361,7 +362,9 @@ def test_stage2_streaming_download_supports_pause_http_range_resume_and_cancel(t
                 pos += len(piece)
                 if start == 0 and pos == 256 * 1024:
                     first_chunk_sent.set()
-                    pause_gate.wait(timeout=2.0)
+                    pause_gate.wait(timeout=3.0)
+                elif start == 0 and pos == 512 * 1024:
+                    second_gate.wait(timeout=3.0)
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RangeHandler)
     port = srv.server_address[1]
@@ -408,11 +411,27 @@ def test_stage2_streaming_download_supports_pause_http_range_resume_and_cancel(t
         t = threading.Thread(target=_run_resume, daemon=True)
         t.start()
         assert first_chunk_sent.wait(timeout=3.0)
+        # Wait until client actually wrote chunk 1 to .part so pause occurs mid-stream (written > 0)
+        part_resume = vault / "loras" / ".anima_lora.safetensors.part"
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if part_resume.is_file() and part_resume.stat().st_size >= 256 * 1024:
+                break
+            time.sleep(0.01)
+        assert part_resume.is_file() and part_resume.stat().st_size >= 256 * 1024
         assert job.pause()
         pause_gate.set()
-        time.sleep(0.15)
+        # Wait until _stream_download_url observes pause, flushes .part, and breaks out to wait_if_paused
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            snap = job.snapshot()
+            files_snap = snap.get("files") or ()
+            if files_snap and "HTTP Range" in files_snap[0].message:
+                break
+            time.sleep(0.01)
         assert job.is_paused
         assert job.resume()
+        second_gate.set()
         t.join(timeout=10.0)
         assert len(out_box) == 1
         res = out_box[0]
@@ -426,6 +445,7 @@ def test_stage2_streaming_download_supports_pause_http_range_resume_and_cancel(t
         # -- Case 2: Cancel mid-stream -> cleans up .part cleanly --
         first_chunk_sent.clear()
         pause_gate.clear()
+        second_gate.set()
         vault2 = tmp_path / "vault_cancel"
         comfy2 = tmp_path / "comfy_cancel"
         vault2.mkdir()

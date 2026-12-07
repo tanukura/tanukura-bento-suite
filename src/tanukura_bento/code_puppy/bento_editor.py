@@ -52,6 +52,7 @@ import urllib.request
 import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from tanukura_tui.compute import ComputePanel
@@ -98,7 +99,10 @@ from tanukura_bento.code_puppy.telemetry import (
     reset_all_time_cart_avg,
     stop_telemetry,
 )
-from tanukura_bento.code_puppy.template_preview import build_cheat_braille_preview
+from tanukura_bento.code_puppy.template_preview import (
+    build_cheat_braille_preview,
+    build_output_viewer_preview,
+)
 from tanukura_bento.code_puppy.tensor_panel import TensorPanel  # background tensor_feed for Spark metrics
 from tanukura_bento.code_puppy.ui_sfx import shutdown_sfx
 
@@ -435,6 +439,20 @@ def current_frame() -> ChatFrame:
                 on_complete=_done,
             )
 
+        def _open_output_file(file_path: str) -> None:
+            p = Path(file_path)
+            if not p.is_file():
+                return
+            try:
+                if os.name == "nt":
+                    os.startfile(str(p))  # type: ignore[attr-defined]
+                else:
+                    import webbrowser
+
+                    webbrowser.open(p.as_uri())
+            except Exception:  # noqa: BLE001
+                pass
+
         deck = ConsoleDeckState(
             library,
             on_boot=boot_cartridge_async,
@@ -442,8 +460,13 @@ def current_frame() -> ChatFrame:
             on_cheat_swap=hotswap_cheat_code_async,
             on_resolve_models=resolve_and_link_cheat_models,
             on_start_download=_on_start_download_job,
+            on_open_output_file=_open_output_file,
         )
-        tts = TtsPanel(deck, preview_provider=build_cheat_braille_preview)
+        tts = TtsPanel(
+            deck,
+            preview_provider=build_cheat_braille_preview,
+            output_preview_provider=build_output_viewer_preview,
+        )
 
         def _on_download_models(cart: Any, cheat: Any, plan: Any) -> str:
             from tanukura_tui.rom_genie import ModelDownloadJob
@@ -462,6 +485,7 @@ def current_frame() -> ChatFrame:
             on_resolve_models=resolve_and_link_cheat_models,
             on_download_models=_on_download_models,
             preview_provider=build_cheat_braille_preview,
+            output_preview_provider=build_output_viewer_preview,
         )
         emulator = EmulatorPanel(library, models=models, targets=targets)
         tui_config = TuiConfigPanel(

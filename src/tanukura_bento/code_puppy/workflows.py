@@ -51,6 +51,18 @@ CANONICAL_INVARIANTS: dict[str, str] = {
         "Preserve existing MCP tool names, schemas, and active cartridge loadout counts; use "
         "tanukura_bento_loadout or bento:// resources for control-plane discovery."
     ),
+    "subgraph_api_compilation": (
+        "Flatten ComfyUI UI+Subgraph templates against live /object_info, fold static ComfySwitchNode "
+        "branches, and prune unreachable dead loaders before submitting POST /prompt."
+    ),
+    "compatible_vault_weight_substitution": (
+        "Map compatible installed vault weights automatically against live /object_info combo lists "
+        "(e.g. anima-base-v1.0 -> anima-preview3-base) instead of failing on minor revision drift."
+    ),
+    "tui_output_viewer_autopopup": (
+        "Every completed ComfyUI generation records a rolling gallery receipt and automatically opens "
+        "inside the interactive TUI Output Viewer (Truecolor half-block / Braille + [O] full-res)."
+    ),
 }
 
 
@@ -297,6 +309,110 @@ WORKFLOW_REGISTRY: tuple[WorkflowSpec, ...] = (
                 outputs=("vault_master_path", "hardlink_path", "pipeline_receipt"),
                 transitions={"ok": "done"},
                 on_failure="Keep verified vault file intact; report target link failure for retry.",
+            ),
+        ),
+    ),
+    WorkflowSpec(
+        id="comfyui-generate",
+        title="ComfyUI ROM Genie -> Prompt -> Compile Subgraph -> Generate -> TUI Output Viewer",
+        summary=(
+            "Inspect the active ROM Genie ComfyUI Cheat Code manifest, craft a model-tailored prompt, "
+            "compile UI+Subgraph JSON against live /object_info with compatible vault weight mapping, "
+            "execute on the live GPU worker, and pull up the generated media inside the TUI Output Viewer."
+        ),
+        category="comfyui",
+        triggers=(
+            "comfyui",
+            "generate image",
+            "anime",
+            "anima",
+            "z-image",
+            "draw",
+            "render",
+            "comfy workflow",
+            "output viewer",
+            "first prompt",
+        ),
+        preconditions=(
+            "ComfyUI cartridge seated or local worker reachable on :8189 / :8188.",
+            "Template weights linked in F:\\REPOS\\ComfyUI\\models or F:\\MODELS vault.",
+        ),
+        invariants=(
+            "subgraph_api_compilation",
+            "compatible_vault_weight_substitution",
+            "tui_output_viewer_autopopup",
+        ),
+        cli_examples=(
+            "/t comfy status",
+            "/t comfy gen masterpiece, best quality, anime, cyberpunk tanuki samurai",
+            "/t comfy view",
+        ),
+        steps=(
+            WorkflowStep(
+                step=1,
+                id="rom_genie.inspect_active",
+                tool="tanukura-bento-suite / comfyui_bridge",
+                entrypoint="tanukura_bento.code_puppy.comfyui_bridge.get_active_comfyui_context",
+                action="Inspect the active ROM Genie Cheat Code, template JSON, default prompt style, and manifest readiness.",
+                inputs=("cheat_code",),
+                outputs=("template_id", "defaults", "manifest", "missing_models"),
+                transitions={
+                    "ok": "comfyui.compile_and_submit",
+                    "missing_models": "model_pipeline.prompt_download",
+                },
+                on_failure="Report unconfigured ComfyUI dir or missing template JSON.",
+            ),
+            WorkflowStep(
+                step=2,
+                id="model_pipeline.prompt_download",
+                tool="tanukura-bento-suite / model_pipeline",
+                entrypoint="tanukura_bento.code_puppy.model_pipeline.resolve_and_link_cheat_models",
+                action="Auto-link vault weights and open the interactive TUI download prompt if any required tensors are missing.",
+                inputs=("spec", "cheat"),
+                outputs=("ModelPipelinePlan",),
+                transitions={
+                    "ok": "comfyui.compile_and_submit",
+                    "missing": "done_await_download",
+                },
+                requires_confirmation=True,
+                on_failure="Surface missing weights and vault headroom in TTS/ROM GENIE.",
+            ),
+            WorkflowStep(
+                step=3,
+                id="comfyui.compile_and_submit",
+                tool="tanukura-bento-suite / comfyui_bridge",
+                entrypoint="tanukura_bento.code_puppy.comfyui_bridge.execute_comfyui_generation",
+                action="Compile UI+Subgraph workflow against /object_info, patch prompt/seed/size, POST /prompt, and wait for outputs.",
+                inputs=("prompt", "negative_prompt", "width", "height", "steps", "cfg", "seed"),
+                outputs=("prompt_id", "files", "primary_file", "seed"),
+                transitions={
+                    "ok": "tui.open_output_viewer",
+                    "missing_nodes": "comfy_cli.install_nodes",
+                },
+                on_failure="Return ComfyUI validation/execution error without leaving orphan temp files.",
+            ),
+            WorkflowStep(
+                step=4,
+                id="comfy_cli.install_nodes",
+                tool="comfy-cli",
+                entrypoint="tanukura_bento.code_puppy.comfyui_bridge.install_workflow_custom_nodes",
+                action="Install missing workflow custom nodes via comfy-cli (dry-run preview unless execute=True).",
+                inputs=("packages", "workflow_path", "execute"),
+                outputs=("returncode", "output"),
+                transitions={"ok": "comfyui.compile_and_submit"},
+                requires_confirmation=True,
+                on_failure="Surface exact pip/comfy-cli install command.",
+            ),
+            WorkflowStep(
+                step=5,
+                id="tui.open_output_viewer",
+                tool="tanukura-tui / console_deck",
+                entrypoint="tanukura_bento.code_puppy.comfyui_bridge.open_output_in_tui_viewer",
+                action="Push generated output into OutputViewerState and display it in the TUI (Truecolor half-block / Braille + [O] full-res).",
+                inputs=("primary_file",),
+                outputs=("viewer_opened",),
+                transitions={"ok": "done"},
+                on_failure="Keep file saved in ComfyUI/output and return absolute path in chat.",
             ),
         ),
     ),

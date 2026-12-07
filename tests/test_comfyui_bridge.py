@@ -1,0 +1,301 @@
+"""Tests for ComfyUI chat bridge, UI+Subgraph API compiler, TUI output viewer renderer, and slash commands."""
+
+from __future__ import annotations
+
+import http.server
+import json
+import struct
+import threading
+import zlib
+from pathlib import Path
+
+from tanukura_tui.rom_genie import GeneratedOutput
+
+from tanukura_bento.code_puppy.comfyui_bridge import (
+    COMFYUI_TOOL_NAMES,
+    comfy_cli_status,
+    compile_ui_workflow_to_api_prompt,
+    execute_comfyui_workflow_file,
+    register_comfyui_tools_on_target,
+)
+from tanukura_bento.code_puppy.commands import format_help_overview, handle_tanukura_command
+from tanukura_bento.code_puppy.template_preview import build_output_viewer_preview
+from tanukura_bento.code_puppy.workflows import WORKFLOW_BY_ID
+
+
+def _sample_anima_subgraph_workflow() -> dict:
+    """Minimal faithful replica of ComfyUI's `image_anima_base_v1.json` UI+Subgraph workflow."""
+    sg_id = "7b85231a-efd4-4929-89d9-7e849a2d4554"
+    return {
+        "nodes": [
+            {"id": 48, "type": "MarkdownNote", "widgets_values": ["Guide"]},
+            {"id": 46, "type": "SaveImage", "inputs": [{"name": "images", "link": 94}], "outputs": [], "widgets_values": ["Anima"]},
+            {"id": 90, "type": sg_id, "inputs": [], "outputs": [{"name": "IMAGE", "links": [94]}], "widgets_values": []},
+        ],
+        "links": [[94, 90, 0, 46, 0, "IMAGE"]],
+        "definitions": {
+            "subgraphs": [
+                {
+                    "id": sg_id,
+                    "name": "Text to Image (Anima Base v1.0)",
+                    "inputs": [],
+                    "outputs": [{"name": "IMAGE", "linkIds": [113]}],
+                    "nodes": [
+                        {"id": 71, "type": "CLIPLoader", "inputs": [], "widgets_values": ["qwen_3_06b_base.safetensors", "stable_diffusion", "default"]},
+                        {"id": 72, "type": "VAELoader", "inputs": [], "widgets_values": ["qwen_image_vae.safetensors"]},
+                        {"id": 73, "type": "VAEDecode", "inputs": [{"name": "samples", "link": 105}, {"name": "vae", "link": 106}], "widgets_values": []},
+                        {"id": 74, "type": "EmptyLatentImage", "inputs": [], "widgets_values": [1024, 1024, 1]},
+                        {"id": 75, "type": "CLIPTextEncode", "inputs": [{"name": "clip", "link": 107}], "widgets_values": ["worst quality"]},
+                        {"id": 77, "type": "CLIPTextEncode", "inputs": [{"name": "clip", "link": 112}], "widgets_values": ["default anime prompt"]},
+                        {"id": 78, "type": "UNETLoader", "inputs": [], "widgets_values": ["anima-base-v1.0.safetensors", "default"]},
+                        {"id": 83, "type": "LoraLoaderModelOnly", "inputs": [{"name": "model", "link": 114}], "widgets_values": ["anima-turbo-lora-v0.2.safetensors", 1]},
+                        {"id": 89, "type": "PrimitiveBoolean", "inputs": [], "widgets_values": [False]},
+                        {"id": 84, "type": "ComfySwitchNode", "inputs": [{"name": "on_false", "link": 116}, {"name": "on_true", "link": 115}, {"name": "switch", "link": 124}], "widgets_values": [False]},
+                        {
+                            "id": 76,
+                            "type": "KSampler",
+                            "inputs": [
+                                {"name": "model", "link": 117},
+                                {"name": "positive", "link": 109},
+                                {"name": "negative", "link": 110},
+                                {"name": "latent_image", "link": 111},
+                            ],
+                            "widgets_values": [123456, "randomize", 30, 4.0, "euler", "simple", 1.0],
+                        },
+                    ],
+                    "links": [
+                        {"id": 105, "origin_id": 76, "origin_slot": 0, "target_id": 73, "target_slot": 0, "type": "LATENT"},
+                        {"id": 106, "origin_id": 72, "origin_slot": 0, "target_id": 73, "target_slot": 1, "type": "VAE"},
+                        {"id": 107, "origin_id": 71, "origin_slot": 0, "target_id": 75, "target_slot": 0, "type": "CLIP"},
+                        {"id": 112, "origin_id": 71, "origin_slot": 0, "target_id": 77, "target_slot": 0, "type": "CLIP"},
+                        {"id": 114, "origin_id": 78, "origin_slot": 0, "target_id": 83, "target_slot": 0, "type": "MODEL"},
+                        {"id": 116, "origin_id": 78, "origin_slot": 0, "target_id": 84, "target_slot": 0, "type": "MODEL"},
+                        {"id": 115, "origin_id": 83, "origin_slot": 0, "target_id": 84, "target_slot": 1, "type": "MODEL"},
+                        {"id": 124, "origin_id": 89, "origin_slot": 0, "target_id": 84, "target_slot": 2, "type": "BOOLEAN"},
+                        {"id": 117, "origin_id": 84, "origin_slot": 0, "target_id": 76, "target_slot": 0, "type": "MODEL"},
+                        {"id": 109, "origin_id": 77, "origin_slot": 0, "target_id": 76, "target_slot": 1, "type": "CONDITIONING"},
+                        {"id": 110, "origin_id": 75, "origin_slot": 0, "target_id": 76, "target_slot": 2, "type": "CONDITIONING"},
+                        {"id": 111, "origin_id": 74, "origin_slot": 0, "target_id": 76, "target_slot": 3, "type": "LATENT"},
+                        {"id": 113, "origin_id": 73, "origin_slot": 0, "target_id": -20, "target_slot": 0, "type": "IMAGE"},
+                    ],
+                }
+            ]
+        },
+    }
+
+
+def _mock_object_info() -> dict:
+    return {
+        "UNETLoader": {
+            "input": {
+                "required": {
+                    "unet_name": [["anima-preview3-base.safetensors", "z_image_turbo_bf16.safetensors"]],
+                    "weight_dtype": [["default", "fp8_e4m3fn"]],
+                }
+            }
+        },
+        "CLIPLoader": {
+            "input": {
+                "required": {
+                    "clip_name": [["qwen_3_06b_base.safetensors"]],
+                    "type": [["stable_diffusion", "lumina2"]],
+                },
+                "optional": {"device": [["default", "cpu"]]},
+            }
+        },
+        "VAELoader": {"input": {"required": {"vae_name": [["qwen_image_vae.safetensors"]]}}},
+        "LoraLoaderModelOnly": {
+            "input": {"required": {"model": ["MODEL"], "lora_name": [["other_lora.safetensors"]], "strength_model": ["FLOAT", {}]}}
+        },
+        "CLIPTextEncode": {"input": {"required": {"text": ["STRING", {}], "clip": ["CLIP"]}}},
+        "EmptyLatentImage": {"input": {"required": {"width": ["INT", {}], "height": ["INT", {}], "batch_size": ["INT", {}]}}},
+        "KSampler": {
+            "input": {
+                "required": {
+                    "model": ["MODEL"],
+                    "seed": ["INT", {"control_after_generate": True}],
+                    "steps": ["INT", {}],
+                    "cfg": ["FLOAT", {}],
+                    "sampler_name": [["euler", "er_sde"]],
+                    "scheduler": [["simple", "normal"]],
+                    "positive": ["CONDITIONING"],
+                    "negative": ["CONDITIONING"],
+                    "latent_image": ["LATENT"],
+                    "denoise": ["FLOAT", {}],
+                }
+            }
+        },
+        "VAEDecode": {"input": {"required": {"samples": ["LATENT"], "vae": ["VAE"]}}},
+        "SaveImage": {"output_node": True, "input": {"required": {"images": ["IMAGE"], "filename_prefix": ["STRING", {}]}}},
+    }
+
+
+def test_compile_anima_subgraph_prunes_disabled_lora_and_substitutes_compatible_vault_weight() -> None:
+    wf = _sample_anima_subgraph_workflow()
+    api_prompt, meta = compile_ui_workflow_to_api_prompt(
+        wf,
+        _mock_object_info(),
+        prompt="masterpiece, anime, cyberpunk tanuki samurai",
+        negative_prompt="blurry, lowres",
+        width=896,
+        height=1152,
+        steps=24,
+        cfg=4.5,
+        seed=777,
+        filename_prefix="TestAnima",
+        use_turbo=False,
+    )
+
+    # SaveImage wired straight to flattened VAEDecode node `90:73`
+    assert api_prompt["46"]["class_type"] == "SaveImage"
+    assert api_prompt["46"]["inputs"]["images"] == ["90:73", 0]
+    assert api_prompt["46"]["inputs"]["filename_prefix"] == "TestAnima"
+
+    # Static ComfySwitchNode folded -> KSampler points directly to UNETLoader `90:78` & dead LoraLoader pruned!
+    assert api_prompt["90:76"]["inputs"]["model"] == ["90:78", 0]
+    assert "90:83" not in api_prompt
+    assert "90:84" not in api_prompt
+    assert "48" not in api_prompt  # MarkdownNote skipped
+
+    # Compatible vault weight auto-substituted (`anima-base-v1.0` -> `anima-preview3-base`)!
+    assert api_prompt["90:78"]["inputs"]["unet_name"] == "anima-preview3-base.safetensors"
+    assert any("anima-preview3-base.safetensors" in s for s in meta["substitutions"])
+
+    # Prompt, negative prompt, seed, steps, cfg, dimensions cleanly patched (`control_after_generate` stripped!)
+    assert api_prompt["90:77"]["inputs"]["text"] == "masterpiece, anime, cyberpunk tanuki samurai"
+    assert api_prompt["90:75"]["inputs"]["text"] == "blurry, lowres"
+    assert api_prompt["90:74"]["inputs"]["width"] == 896
+    assert api_prompt["90:74"]["inputs"]["height"] == 1152
+    assert api_prompt["90:76"]["inputs"]["seed"] == 777
+    assert api_prompt["90:76"]["inputs"]["steps"] == 24
+    assert api_prompt["90:76"]["inputs"]["cfg"] == 4.5
+    assert api_prompt["90:76"]["inputs"]["sampler_name"] == "euler"
+
+
+def _make_test_png(width: int = 32, height: int = 32) -> bytes:
+    """Create a valid 8-bit RGB PNG using pure stdlib (no Pillow required)."""
+
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    raw_rows = bytearray()
+    for y in range(height):
+        raw_rows.append(0)  # filter type 0
+        for x in range(width):
+            raw_rows.extend((min(255, 40 + x * 6), min(255, 90 + y * 5), 220))
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(bytes(raw_rows))) + _chunk(b"IEND", b"")
+
+
+def test_execute_workflow_against_mock_comfyui_server_and_render_output_viewer(tmp_path: Path, monkeypatch) -> None:
+    png_bytes = _make_test_png(32, 32)
+
+    submitted_prompts: list[dict] = []
+
+    class _MockComfy(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_GET(self):  # noqa: N802
+            if self.path == "/system_stats":
+                body = json.dumps({"system": {"comfyui_version": "0.18.1"}, "devices": [{"type": "cuda", "name": "RTX 5060 Ti", "vram_free": 14 * 1024**3, "vram_total": 16 * 1024**3}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path == "/object_info":
+                body = json.dumps(_mock_object_info()).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path.startswith("/history/pid-42"):
+                hist = {
+                    "pid-42": {
+                        "status": {"completed": True, "status_str": "success"},
+                        "outputs": {"46": {"images": [{"filename": "Anima_00001_.png", "subfolder": "", "type": "output"}]}},
+                    }
+                }
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(hist).encode())
+            elif self.path.startswith("/view"):
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.end_headers()
+                self.wfile.write(png_bytes)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def do_POST(self):  # noqa: N802
+            n = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(n).decode())
+            submitted_prompts.append(payload)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"prompt_id": "pid-42"}).encode())
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MockComfy)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+
+    try:
+        wf_file = tmp_path / "anima.json"
+        wf_file.write_text(json.dumps(_sample_anima_subgraph_workflow()), encoding="utf-8")
+
+        monkeypatch.setattr(
+            "tanukura_bento.code_puppy.comfyui_bridge.resolve_comfyui_endpoint",
+            lambda *a, **kw: (f"http://127.0.0.1:{port}", True, {}),
+        )
+        monkeypatch.setattr("tanukura_bento.code_puppy.comfyui_bridge._easel_comfyui_dir", lambda: None)
+        monkeypatch.setattr("tanukura_bento.code_puppy.comfyui_bridge.get_puppy_runtime_state_dir", lambda: tmp_path)
+
+        res = execute_comfyui_workflow_file(
+            str(wf_file),
+            prompt="neon moonlit shrine",
+            seed=123,
+            auto_open_viewer=False,
+        )
+        assert res["ok"] is True
+        assert res["prompt_id"] == "pid-42"
+        assert len(submitted_prompts) == 1
+        out_path = Path(res["primary_file"])
+        assert out_path.is_file()
+
+        # Verify TUI Output Viewer renders the real PNG cleanly in both Truecolor half-block & Braille modes!
+        item = GeneratedOutput(file_path=str(out_path), prompt="neon moonlit shrine", seed=123, width=32, height=32)
+        tc_prev = build_output_viewer_preview(item, 32, 16, mode="truecolor")
+        assert tc_prev is not None and any("▀" in ln for ln in tc_prev.lines)
+        br_prev = build_output_viewer_preview(item, 32, 16, mode="braille")
+        assert br_prev is not None and any(0x2800 <= ord(ch) <= 0x28FF for ln in br_prev.lines for ch in ln)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_comfyui_toolset_workflow_and_slash_command_wiring() -> None:
+    assert "comfyui-generate" in WORKFLOW_BY_ID
+    assert "/t comfy" in format_help_overview()
+    assert isinstance(comfy_cli_status(), dict)
+
+    captured: list[str] = []
+
+    class _Target:
+        def tool_plain(self, *, name: str, metadata=None):
+            def _dec(fn):
+                captured.append(name)
+                return fn
+
+            return _dec
+
+    register_comfyui_tools_on_target(_Target())
+    assert tuple(captured) == COMFYUI_TOOL_NAMES
+
+    help_out = handle_tanukura_command(["comfy", "help"])
+    assert "/t comfy gen" in help_out
+    assert "/t comfy view" in help_out

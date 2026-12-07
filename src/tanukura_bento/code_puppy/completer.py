@@ -39,6 +39,7 @@ _TOP_LEVEL_ITEMS: tuple[tuple[str, str], ...] = tuple(
             ("audio", SUBCOMMANDS["audio"].description),
             ("bento", "狸 Bento Suite · Local service health, ports, Event Bus & Web Hub (:8760)"),
             ("cipher", SUBCOMMANDS["cipher"].description),
+            ("comfy", "狸 ComfyUI ROM Genie runner, comfy-cli custom nodes & TUI Output Viewer"),
             ("dash", "狸 Open live 2D Command Center Dashboard (or print snapshot with --once)"),
             ("disable", "狸 Disable a Tanukura cartridge (or 'all') to save context tokens"),
             ("enable", "狸 Enable a Tanukura cartridge (or 'all') for the active LLM agent"),
@@ -183,6 +184,25 @@ class TanukuraCompleter(_BaseCompleter):
                             start_position=start_pos,
                             display=b_name,
                             display_meta=b_meta,
+                        )
+                return
+
+            if subcmd_low in ("comfy", "comfyui"):
+                for c_name, c_meta in (
+                    ("gen", "Generate with active ROM Genie Cheat Code & open in TUI Output Viewer"),
+                    ("nodes", "Check or install missing custom nodes via comfy-cli (--execute)"),
+                    ("outputs", "List recently generated ComfyUI output files"),
+                    ("start", "Start the local RTX 5060 Ti ComfyUI GPU worker"),
+                    ("status", "Show live GPU worker status, active Cheat Code & comfy-cli"),
+                    ("stop", "Stop the local ComfyUI GPU worker"),
+                    ("view", "Open latest (or specific) generated output in TUI Output Viewer"),
+                ):
+                    if c_name.startswith(partial_low):
+                        yield Completion(
+                            c_name,
+                            start_position=start_pos,
+                            display=c_name,
+                            display_meta=c_meta,
                         )
                 return
 
