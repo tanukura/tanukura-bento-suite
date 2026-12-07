@@ -669,3 +669,28 @@ def test_rom_genie_cheat_params_route_hosts_and_persist_to_code_puppy_config_db(
     assert repaired.setting("primary_model") == "DeepSeek-V4.1-Flash-1017"
     assert repaired.setting("eval_batch_size") == "2048"
     assert repaired.setting("temperature") == "0.7"  # user edit preserved!
+
+
+def test_comfyui_template_thumbnail_discovery_from_media_packages(tmp_path) -> None:
+    """`find_template_thumbnail` locates `<template_id>-1.webp` inside ComfyUI's `comfyui_workflow_templates_media_*`."""
+    from tanukura_tui.cartridge import builtin_easel_comfyui
+
+    from tanukura_bento.code_puppy.template_preview import (
+        discover_comfyui_template_media_roots,
+        find_template_thumbnail,
+    )
+
+    comfy_dir = tmp_path / "ComfyUI"
+    media_dir = comfy_dir / "venv" / "Lib" / "site-packages" / "comfyui_workflow_templates_media_image" / "templates"
+    media_dir.mkdir(parents=True)
+    thumb = media_dir / "image_anima_base_v1-1.webp"
+    thumb.write_bytes(b"RIFFdemo")
+
+    roots = discover_comfyui_template_media_roots(comfyui_dir=comfy_dir)
+    assert roots == (media_dir,)
+
+    comfy = builtin_easel_comfyui()
+    anima = comfy.cheat_by_code("1991-001E")
+    assert anima is not None
+    found = find_template_thumbnail(anima, comfyui_dir=comfy_dir)
+    assert found == thumb

@@ -97,6 +97,7 @@ from tanukura_bento.code_puppy.telemetry import (
     reset_all_time_cart_avg,
     stop_telemetry,
 )
+from tanukura_bento.code_puppy.template_preview import build_cheat_braille_preview
 from tanukura_bento.code_puppy.tensor_panel import TensorPanel  # background tensor_feed for Spark metrics
 from tanukura_bento.code_puppy.ui_sfx import shutdown_sfx
 
@@ -407,7 +408,7 @@ def current_frame() -> ChatFrame:
             on_shutdown=shutdown_cartridge_async,
             on_cheat_swap=hotswap_cheat_code_async,
         )
-        tts = TtsPanel(deck)
+        tts = TtsPanel(deck, preview_provider=build_cheat_braille_preview)
         rom_genie: RomGeniePanel
 
         def _on_download_models(cart: Any, cheat: Any, plan: Any) -> str:
@@ -435,6 +436,7 @@ def current_frame() -> ChatFrame:
             disk_provider=lambda: probe_system_storage()[0],
             on_resolve_models=resolve_and_link_cheat_models,
             on_download_models=_on_download_models,
+            preview_provider=build_cheat_braille_preview,
         )
         emulator = EmulatorPanel(library, models=models, targets=targets)
         tui_config = TuiConfigPanel(
