@@ -69,6 +69,7 @@ __all__ = [
     "prepare_comfyui_workflow",
     "register_comfyui_tools_on_target",
     "resolve_comfyui_endpoint",
+    "search_comfyui_workflows",
     "upload_media_to_comfyui",
 ]
 
@@ -177,6 +178,7 @@ _FALLBACK_WIDGET_ORDERS: dict[str, tuple[str, ...]] = {
 
 COMFYUI_TOOL_NAMES: tuple[str, ...] = (
     "comfyui_status",
+    "comfyui_search_workflows",
     "comfyui_active_workflow",
     "comfyui_prepare_workflow",
     "comfyui_generate",
@@ -427,17 +429,90 @@ def _active_cart_and_cheat(cheat_code: str = "") -> tuple[CartridgeSpec | None, 
         cheat = spec.cheat_by_code(wanted)
         if cheat is None:
             low = wanted.lower()
+            tokens = [t for t in low.replace("-", " ").replace("_", " ").replace(".", " ").split() if t]
             cheat = next(
-                (
-                    c
-                    for c in spec.cheat_codes
-                    if c.template_id.lower() == low or low in c.name.lower()
-                ),
+                (c for c in spec.cheat_codes if c.template_id.lower() == low),
                 None,
             )
+            if cheat is None:
+                cheat = next(
+                    (c for c in spec.cheat_codes if low in c.name.lower() or low in c.template_id.lower()),
+                    None,
+                )
+            if cheat is None and tokens:
+                def _hay(c: CheatCode) -> str:
+                    return f"{c.code} {c.name} {c.group} {c.template_id} {c.description}".lower().replace("_", " ").replace("-", " ")
+
+                cheat = next((c for c in spec.cheat_codes if all(t in _hay(c) for t in tokens)), None)
     if cheat is None:
         cheat = spec.active_cheat
     return spec, cheat
+
+
+def search_comfyui_workflows(
+    query: str = "",
+    *,
+    group: str = "",
+    limit: int = 12,
+    check_ready: bool = False,
+) -> dict[str, Any]:
+    """Search the 278 ComfyUI ROM Genie workflows by plain English (e.g. '3d', 'anime', 'video', 'edit', 'audio')."""
+    spec, active = _active_cart_and_cheat()
+    if spec is None:
+        return {"ok": False, "error": "No ComfyUI cartridge found.", "matches": []}
+
+    q = (query or "").strip().lower()
+    grp = (group or "").strip().lower()
+    tokens = [t for t in q.replace("-", " ").replace("_", " ").replace(".", " ").split() if t]
+    cdir = _easel_comfyui_dir()
+
+    matches: list[CheatCode] = []
+    for c in spec.cheat_codes:
+        if grp and grp != "all" and grp not in c.group.lower():
+            continue
+        if tokens:
+            hay = f"{c.code} {c.name} {c.group} {c.template_id} {c.description}".lower().replace("_", " ").replace("-", " ")
+            if not all(t in hay for t in tokens):
+                continue
+        matches.append(c)
+
+    # Prefer active cheat / exact-ish name hits first
+    if q:
+        matches.sort(
+            key=lambda c: (
+                0 if (q in c.name.lower()) else 1,
+                0 if (active is not None and c.code == active.code) else 1,
+                c.name.lower(),
+            )
+        )
+
+    out_rows: list[dict[str, Any]] = []
+    for c in matches[: max(1, min(30, int(limit)))]:
+        row: dict[str, Any] = {
+            "code": c.code,
+            "name": c.name,
+            "group": c.group,
+            "template_id": c.template_id,
+            "placement": c.placement.label,
+            "active": bool(active is not None and c.code == active.code),
+        }
+        if check_ready:
+            plan = resolve_and_link_cheat_models(spec, c, comfyui_dir=cdir)
+            row["ready"] = len(plan.missing_items) == 0
+            row["models_ready"] = plan.ready_count
+            row["models_total"] = len(plan.items)
+            row["missing_count"] = len(plan.missing_items)
+        out_rows.append(row)
+
+    groups = sorted({c.group for c in spec.cheat_codes if c.group})
+    return {
+        "ok": True,
+        "query": query,
+        "total_matches": len(matches),
+        "shown": len(out_rows),
+        "available_groups": groups,
+        "matches": out_rows,
+    }
 
 
 def resolve_comfyui_endpoint(
@@ -1755,6 +1830,14 @@ def _upload_optional_inputs(
         clean = (raw_path or "").strip()
         if not clean:
             continue
+        if key == "input_image" and clean.lower() in ("latest", "last", "recent"):
+            recent_imgs = [
+                it for it in list_generated_outputs(limit=12)
+                if Path(str(it.get("file_path") or "")).suffix.lower() in _IMAGE_EXTS
+            ]
+            if not recent_imgs:
+                raise FileNotFoundError("No recent generated image found for `input_image='latest'`.")
+            clean = str(recent_imgs[0]["file_path"])
         p = Path(clean).expanduser()
         if p.is_file():
             up = upload_media_to_comfyui(ep, p)
@@ -2181,6 +2264,11 @@ def register_comfyui_tools_on_target(target: Any) -> None:
     def comfyui_status() -> dict[str, Any]:
         """Check live ComfyUI worker health, GPU VRAM, active ROM Genie Cheat Code, models, and comfy-cli."""
         return get_comfyui_status()
+
+    @target.tool_plain(name="comfyui_search_workflows", metadata={"code_mode_native": True, "taint_safe_readonly": True})
+    def comfyui_search_workflows(query: str = "", group: str = "", limit: int = 12, check_ready: bool = False) -> dict[str, Any]:
+        """Search all 278 ComfyUI ROM Genie workflows by plain English (e.g. '3d', 'anime', 'video', 'edit', 'audio') and optionally check which ones have all models ready right now."""
+        return search_comfyui_workflows(query=query, group=group, limit=limit, check_ready=check_ready)
 
     @target.tool_plain(name="comfyui_active_workflow", metadata={"code_mode_native": True, "taint_safe_readonly": True})
     def comfyui_active_workflow(cheat_code: str = "") -> dict[str, Any]:

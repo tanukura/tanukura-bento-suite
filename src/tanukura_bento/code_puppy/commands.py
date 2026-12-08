@@ -41,23 +41,66 @@ def rewrite_legacy_slash_hints(text: str, prefix: str = "/t") -> str:
     return _LEGACY_CMD_PATTERN.sub(lambda m: f"{prefix} {m.group(1)}", text)
 
 
+def format_guide_overview() -> str:
+    """Return a plain-English quickstart guide for everyday human use of Tanukura."""
+    return "\n".join(
+        [
+            "狸 Tanukura — Everyday Plain-English Quick Guide",
+            "",
+            "HOW IT FITS TOGETHER (2 concepts, no jargon):",
+            "  1. Console Carts (`[TTS]` tab + ROM Genie) — your runnable engines:",
+            "     • COMFYUI (images, 3D models, video, audio via 278 ROM Genie recipes)",
+            "     • FORMA-FORGE (3D CAD & print), SAMURAI-KATANA (coding), DSF-V4.1 (LLM)",
+            "  2. Tool Packs (`enabled_cartridges`) — the 9 small helper toolsets Code Puppy",
+            "     can toggle on/off to save prompt tokens (chroma-canon, layout-lens, etc.).",
+            "",
+            "JUST TALK TO CODE PUPPY IN PLAIN ENGLISH:",
+            '  • "generate a cyberpunk samurai in anime style"     (runs Anima -> opens TUI Viewer)',
+            '  • "take that image and make it 3D with TRELLIS.2"   (uploads latest PNG -> builds .glb)',
+            '  • "what video or 3D workflows do we have?"          (searches all 278 recipes)',
+            '  • "check if Qwen Image Edit is ready and download"  (checks models/nodes -> downloads %)',
+            '  • "benchmark F:\\path\\algo.py with Imre in /sandbox" (AOT-compiles Python at -O3 speed)',
+            "",
+            "SIMPLE SLASH COMMANDS (zero memorization needed):",
+            "  /t status                  See your active Console Cart, ComfyUI, & Tool Packs at a glance",
+            "  /t cart                    See/switch Console Carts (`list`, `seat <name>`, `cheat <name>`, `check`)",
+            "  /t comfy find <word>       Search 278 ComfyUI recipes by plain English (e.g. `3d`, `anime`, `video`)",
+            "  /t comfy use <name>        Switch active recipe (e.g. `/t comfy use trellis` or `/t comfy use anima`)",
+            "  /t comfy check [name]      Check if all models & nodes are ready (shows sizes if anything is missing)",
+            "  /t comfy download [name]   Download missing weights (live %, Pause/Resume, SHA-256 verified -> F:\\MODELS)",
+            "  /t comfy gen <prompt>      Generate an image & pop it open in the TUI Output Viewer",
+            "  /t comfy 3d [image.png]    Turn your latest image (or a specific PNG) into a 3D .glb with TRELLIS.2",
+            "  /t comfy start | stop      Start or stop local 5060 Ti ComfyUI cleanly",
+            "  /t imre run|bench <file>   Compile & run typed Python algorithms at native -O3 speed in /sandbox",
+            "",
+            "TUI DRAWER HOTKEYS:",
+            "  Alt+T / Ctrl+D   Toggle right-hand Bento Drawer     Tab        Switch drawer tabs (TENSOR/TTS/ROM GENIE/...)",
+            "  Downloads:       [Y] Download missing weights · [P] Pause/Resume · [C] Cancel",
+            "  Output Viewer:   [M] Truecolor/Braille · [←/→] Gallery · [O] Open full-res · [Esc] Close · [V] Reopen",
+        ]
+    )
+
+
 def format_help_overview() -> str:
-    """Return the branded `狸 Tanukura · Bento` slash command overview (alphabetical)."""
+    """Return the branded `狸 Tanukura · Bento` slash command overview (alphabetical, pointing to `/t guide`)."""
     control_entries = sorted(
         (
             ("api", "  /t api [delete|invoke|list|scan <url>|show <id>]  External API capability scanner & translator (api-atlas)"),
             ("bento", "  /t bento [events|open|ports|status]  Inspect Bento peers or launch Web Hub (:8760)"),
-            ("comfy", "  /t comfy [status|gen <prompt>|view [path]|outputs|nodes|start|stop]  ComfyUI ROM Genie runner & TUI Output Viewer"),
+            ("cart", "  /t cart [status|list|seat <cart>|cheat <name>|check|start|stop]  Manage your [TTS] Console Carts"),
+            ("comfy", "  /t comfy [status|find|use|check|download|gen|3d|view|outputs|nodes|start|stop]  ComfyUI studio & Output Viewer"),
             ("dash", "  /t dash [--once]           Open live 2D Command Center Dashboard (or print snapshot with --once)"),
-            ("disable", "  /t disable <id|all>        Disable a cartridge's LLM tools to save context tokens"),
-            ("enable", "  /t enable <id|all>         Enable a cartridge's LLM tools & prompt (e.g. /t enable audio)"),
+            ("disable", "  /t disable <id|all>        Disable a Bento Tool Pack's LLM tools to save context tokens"),
+            ("enable", "  /t enable <id|all>         Enable a Bento Tool Pack's LLM tools & prompt (e.g. /t enable audio)"),
+            ("guide", "  /t guide                   Plain-English everyday quickstart, chat examples & TUI hotkey cheat sheet"),
+            ("imre", "  /t imre [status|run <file.py>|bench <file.py>|build <file.py>]  Native -O3 Python algos via Imre in /sandbox"),
             ("manifest", "  /t manifest [group|search <q>|skim] [--json]  Grouped Tanukura tool manifest for instant skimming"),
             ("map", "  /t map <repo> [audit|callers <sym>|query <q>] [--json]  Native Rust Python repo-map & AST audit"),
             ("next", "  /t next <intent|id:step:outcome> [--resolve-code] [--json]  Route next tool & live code coordinates"),
             ("oauth", "  /t oauth [discover|login|logout|providers|refresh|scopes|status]  OAuth 2.0 discovery, scopes & OS vault via key-keep"),
-            ("preset", "  /t preset <full|minimal|visual>  Switch active LLM cartridge loadout preset"),
-            ("sandbox", "  /t sandbox [build|cleanup|doctor|run|stop ...]  Standalone rootless Podman Linux /sandbox (graceful SIGTERM)"),
-            ("status", "  /t status                  Show cartridge loadout, token savings & Bento localhost health"),
+            ("preset", "  /t preset <full|minimal|visual>  Switch active Bento Tool Pack loadout preset"),
+            ("sandbox", "  /t sandbox [build|cleanup|doctor|imre|run|stop ...]  Standalone rootless Podman Linux /sandbox (graceful SIGTERM)"),
+            ("status", "  /t status                  All-in-one status: active Console Cart, ComfyUI, & Bento Tool Packs"),
             ("sync", "  /t sync                    Install/refresh all bento.* Universal Constructor tools"),
             ("tensor", "  /t tensor [models|plan|status|swap|temp c|f|unload]  Cluster & local GPU models (dry-run unless --execute)"),
             ("theme", "  /t theme [bg <id>|list|set <id>] Switch Japanese craft theme or Wagara background"),
@@ -68,9 +111,9 @@ def format_help_overview() -> str:
     )
     lines = [
         "狸 Tanukura · Bento Suite — Unified Control Center & Studio CLI",
-        "  Triggers: /tanukura  |  /t  |  /狸",
+        "  Triggers: /tanukura  |  /t  |  /狸  ·  New here? Run `/t guide` for a plain-English quickstart!",
         "",
-        "Control Center & Agent Loadout:",
+        "Control Center, Console Carts & Tool Packs:",
         "  /t                         Open interactive 狸 Tanukura · Bento TUI Control Center",
         *(line for _, line in control_entries),
         "",
@@ -84,20 +127,50 @@ def format_help_overview() -> str:
 
 
 def format_status_report(puppy_home: Path | None = None, *, probe_bento: bool = True) -> str:
-    """Format a complete text status report of cartridges, token budget, and Bento services."""
+    """Format a clear plain-English status report covering Console Carts, ComfyUI, Tool Packs, and Bento services."""
     cfg = load_config(puppy_home)
     summary = get_suite_token_summary(cfg, puppy_home)
 
     lines = [
-        "狸 Tanukura · Bento Control Center Status",
-        (
-            f"Agent Loadout: {summary['active_cartridges']}/{summary['total_cartridges']} cartridges · "
-            f"{summary['active_tools']}/{summary['total_tools']} native tools · "
-            f"~{summary['active_tokens']:,} tok active (saving ~{summary['saved_tokens']:,} tok)"
-        ),
+        "狸 Tanukura Control Center Status  (tip: run `/t guide` for a 30-second cheat sheet)",
         "",
-        "Cartridges (toggle in `/t` TUI or via `/t enable <id>` / `/t disable <id>`):",
+        "1. Console Cartridges ([TTS] Deck & ROM Genie):",
     ]
+    try:
+        from tanukura_bento.code_puppy.guidance import get_tts_console_snapshot
+
+        tts = get_tts_console_snapshot(probe_live=True, probe_timeout=0.35)
+        seated = tts.get("seated_cartridge")
+        comfy_live = tts.get("comfyui_live") or {}
+        if isinstance(seated, dict):
+            pwr = str(seated.get("power_state") or "staged").upper()
+            cheat_part = (
+                f" · Recipe: {seated['active_cheat_code']} ({seated['active_cheat_name']})"
+                if seated.get("active_cheat_code")
+                else ""
+            )
+            lines.append(f"  Active Cart: {seated['cart_name']} [{pwr}]{cheat_part}")
+        else:
+            lines.append("  Active Cart: none seated (use `/t cart seat comfyui` or open `[TTS]` tab)")
+        c_badge = f"● ONLINE ({comfy_live.get('active_endpoint')})" if comfy_live.get("online") else "○ offline (`/t comfy start`)"
+        lines.append(f"  ComfyUI 5060 Ti: {c_badge}")
+        installed = tts.get("installed_tts_cartridges") or []
+        if installed:
+            names = ", ".join(f"{c['cart_id']} ({c['cheat_count']} recipes)" for c in installed)
+            lines.append(f"  Installed Carts ({len(installed)}): {names}")
+    except Exception:  # noqa: BLE001
+        lines.append("  (TTS console state unavailable)")
+
+    lines.extend(
+        [
+            "",
+            (
+                f"2. Bento Tool Packs ({summary['active_cartridges']}/{summary['total_cartridges']} ON · "
+                f"{summary['active_tools']}/{summary['total_tools']} tools · "
+                f"~{summary['active_tokens']:,} tok, saving ~{summary['saved_tokens']:,} tok):"
+            ),
+        ]
+    )
     for spec in CARTRIDGES:
         st = get_cartridge_stats(spec, cfg, puppy_home)
         badge = "[● ON ]" if st["enabled"] else "[○ OFF]"
@@ -108,22 +181,252 @@ def format_status_report(puppy_home: Path | None = None, *, probe_bento: bool = 
 
     if probe_bento:
         lines.append("")
-        lines.append("Bento Localhost Control Plane (8760..8775):")
+        lines.append("3. Bento Localhost Services (8760..8775):")
         for svc in probe_bento_services():
             state = f"ONLINE ({svc['latency_ms']}ms)" if svc["online"] else "offline"
             lines.append(f"  :{svc['port']}  {svc['app_id']:<16} {state:<18} {svc['url']}")
     return "\n".join(lines)
 
 
+def _format_preflight_human(pre: dict) -> str:
+    """Format a `preflight_comfyui_workflow` / `prepare_comfyui_workflow` dict into clear plain English."""
+    if not pre.get("ok"):
+        return f"狸 Check failed: {pre.get('error', 'unknown error')}"
+    ready_badge = "✅ READY TO RUN" if pre.get("ready") else "⚠️ NEEDS SETUP BEFORE RUNNING"
+    srv = f"● ONLINE ({pre.get('endpoint')})" if pre.get("online") else "○ offline (`/t comfy start`)"
+    inputs = ", ".join(pre.get("inputs_needed") or []) or "none"
+    outs = ", ".join(pre.get("output_modalities") or []) or "image"
+    lines = [
+        f"狸 {pre.get('cheat_code')} · {pre.get('cheat_name')} — {ready_badge}",
+        f"  Type: {pre.get('modality')} · Needs: {inputs} -> Produces: {outs} · Server: {srv}",
+    ]
+    newly = pre.get("newly_linked_from_vault") or []
+    if newly:
+        lines.append(f"  Auto-linked from F:\\MODELS: {', '.join(newly)}")
+    subs = pre.get("substitutions") or []
+    if subs:
+        lines.append(f"  Compatible weights mapped: {', '.join(subs)}")
+    missing_nodes = pre.get("missing_node_types") or []
+    if missing_nodes:
+        pkgs = pre.get("missing_custom_node_packages") or []
+        pkg_hint = f" (packages: {', '.join(pkgs)})" if pkgs else ""
+        lines.append(f"  Missing ComfyUI nodes ({len(missing_nodes)}): {', '.join(missing_nodes[:8])}{pkg_hint}")
+    missing_models = pre.get("missing_models") or []
+    if missing_models:
+        gb = float(pre.get("required_download_gb") or 0.0)
+        free_gb = float(pre.get("vault_free_gb") or 0.0)
+        lines.append(f"  Missing models ({len(missing_models)}, ~{gb:.1f} GB needed · {free_gb:.1f} GB free in F:\\MODELS):")
+        for m in missing_models[:10]:
+            sz = f" (~{m['size_gb']:.2f} GB)" if m.get("size_gb") else ""
+            lines.append(f"    • {m['name']}  [{m.get('directory') or '?'}]{sz}")
+        lines.append(f"  Next step: run `/t comfy download {pre.get('cheat_code')}` (or press [Y] in the TUI)")
+    else:
+        lines.append(f"  Models: all {len(pre.get('active_models') or [])} required weights present ✅")
+        if pre.get("modality") == "image_to_3d":
+            lines.append("  Next step: run `/t comfy 3d` (uses your latest image) or `/t comfy 3d <path/to/image.png>`")
+        elif "input_image" in (pre.get("inputs_needed") or []):
+            lines.append("  Next step: run `/t comfy gen --image <path/to/image.png> <prompt>`")
+        else:
+            lines.append("  Next step: run `/t comfy gen <your prompt>` (or just describe what you want in chat!)")
+    return "\n".join(lines)
+
+
+def handle_cart_subcommand(args: Sequence[str]) -> str:
+    """Handle plain-English `/t cart [status|list|seat <cart>|cheat <name/code>|check [name/code]|start|stop]`."""
+    from tanukura_bento.code_puppy.cartridge_runtime import (
+        _run_easel_comfyui,
+        persist_tts_deck_state,
+        shared_cartridge_library,
+        stage_active_cheat_code,
+    )
+    from tanukura_bento.code_puppy.comfyui_bridge import (
+        _active_cart_and_cheat,
+        _sync_active_cheat_to_deck,
+        preflight_comfyui_workflow,
+    )
+    from tanukura_bento.code_puppy.guidance import get_tts_console_snapshot
+
+    sub = args[0].lower() if args else "status"
+    rest = list(args[1:])
+
+    if sub in ("status", "info"):
+        tts = get_tts_console_snapshot(probe_live=True, probe_timeout=0.4)
+        seated = tts.get("seated_cartridge")
+        comfy = tts.get("comfyui_live") or {}
+        lines = ["狸 Console Cartridges ([TTS] Deck):"]
+        if isinstance(seated, dict):
+            pwr = str(seated.get("power_state") or "staged").upper()
+            lines.append(f"  Active Cart: {seated['cart_name']} (`{seated['cart_id']}`) [{pwr}]")
+            if seated.get("active_cheat_code"):
+                lines.append(f"  Active Recipe: {seated['active_cheat_code']} · {seated['active_cheat_name']}")
+            if seated.get("api_base"):
+                lines.append(f"  Local API: {seated['api_base']}")
+        else:
+            lines.append("  Active Cart: none seated — run `/t cart seat comfyui`")
+        lines.append(
+            f"  ComfyUI 5060 Ti: {'● ONLINE (' + str(comfy.get('active_endpoint')) + ')' if comfy.get('online') else '○ offline (`/t cart start`)'}"
+        )
+        lines.append("")
+        lines.append("  Installed Carts (run `/t cart seat <id>` to switch):")
+        for c in tts.get("installed_tts_cartridges") or []:
+            mark = "★" if c.get("seated") else "·"
+            lines.append(
+                f"    {mark} {c['cart_id']:<24} {c['name']:<24} ({c['cheat_count']} recipes · active: {c['active_cheat_code']})"
+            )
+        return "\n".join(lines)
+
+    if sub in ("list", "ls"):
+        lib = shared_cartridge_library()
+        carts = lib.list()
+        lines = [f"狸 Installed TTS Console Cartridges ({len(carts)}):"]
+        for c in carts:
+            ac = c.active_cheat
+            ac_txt = f"{ac.code} ({ac.name})" if ac else "none"
+            lines.append(f"  • {c.cart_id:<24} {c.name:<24} [{c.workflow}] — {len(c.cheat_codes)} recipes · active: {ac_txt}")
+        return "\n".join(lines)
+
+    if sub in ("seat", "load", "use", "insert"):
+        query = " ".join(rest).strip().lower()
+        if not query:
+            return "Usage: /t cart seat <cart-id>  (e.g. `/t cart seat comfyui` or `/t cart seat forma-forge`)"
+        lib = shared_cartridge_library()
+        chosen = lib.get(query)
+        if chosen is None:
+            chosen = next(
+                (c for c in lib.list() if query in c.cart_id.lower() or query in c.name.lower()),
+                None,
+            )
+        if chosen is None:
+            avail = ", ".join(c.cart_id for c in lib.list())
+            return f"狸 No Console Cart matched {query!r}. Available: {avail}"
+        if chosen.active_cheat is not None:
+            stage_active_cheat_code(chosen, chosen.active_cheat)
+        try:
+            from tanukura_bento.code_puppy.bento_editor import _STATE
+
+            frame = _STATE.get("frame")
+            deck = getattr(getattr(frame, "tts", None), "deck", None)
+            if deck is not None:
+                deck.insert(chosen)
+                persist_tts_deck_state(deck)
+        except Exception:  # noqa: BLE001
+            pass
+        ac = chosen.active_cheat
+        ac_hint = f" · Recipe: {ac.code} ({ac.name})" if ac else ""
+        return f"狸 Seated Console Cart: {chosen.name} (`{chosen.cart_id}`){ac_hint}"
+
+    if sub in ("cheat", "recipe", "swap"):
+        query = " ".join(rest).strip()
+        if not query:
+            return "Usage: /t cart cheat <name or code>  (e.g. `/t cart cheat trellis`, `/t cart cheat anima`, `/t cart cheat 1337-6581`)"
+        spec, cheat = _active_cart_and_cheat(query)
+        if spec is None or cheat is None:
+            return f"狸 Could not find a matching ROM Genie recipe for {query!r}."
+        _sync_active_cheat_to_deck(spec, cheat)
+        pre = preflight_comfyui_workflow(cheat_code=cheat.code)
+        return _format_preflight_human(pre)
+
+    if sub in ("check", "preflight", "ready"):
+        query = " ".join(rest).strip()
+        pre = preflight_comfyui_workflow(cheat_code=query)
+        return _format_preflight_human(pre)
+
+    if sub in ("start", "boot"):
+        ok_w, note_w = _run_easel_comfyui("start", "worker", timeout=90.0)
+        return f"狸 Local 5060 Ti ComfyUI: {'● ONLINE' if ok_w else 'failed'} ({note_w})"
+
+    if sub in ("stop", "shutdown"):
+        ok_w, note_w = _run_easel_comfyui("stop", "worker", timeout=30.0)
+        return f"狸 Local 5060 Ti ComfyUI: {'stopped cleanly' if ok_w else 'failed'} ({note_w})"
+
+    return (
+        "狸 Console Cart Commands (`/t cart` or `/t tts`):\n"
+        "  /t cart                     Show active Console Cart, recipe, & all installed carts\n"
+        "  /t cart list                List all installed Console Carts\n"
+        "  /t cart seat <name>         Load/seat a Console Cart (e.g. `comfyui`, `forma-forge`)\n"
+        "  /t cart cheat <name|code>   Switch active ROM Genie recipe by plain English (e.g. `trellis`, `anima`)\n"
+        "  /t cart check [name|code]   Verify all models & nodes are ready before running\n"
+        "  /t cart start | stop        Start or stop local 5060 Ti ComfyUI cleanly"
+    )
+
+
+def handle_imre_subcommand(args: Sequence[str]) -> str:
+    """Handle plain-English `/t imre [status|run <file.py>|bench <file.py>|build <file.py>]` inside `/sandbox`."""
+    import sys
+
+    sbx_src = Path(__file__).resolve().parents[4] / "tanukura-tools" / "tanukura-sandbox" / "src"
+    if sbx_src.is_dir() and str(sbx_src) not in sys.path:
+        sys.path.insert(0, str(sbx_src))
+    try:
+        from tanukura_sandbox.runner import DEFAULT_IMRE_REPO, doctor_report, run_imre_algo
+    except ImportError as exc:
+        return f"狸 tanukura-sandbox unavailable: {exc}"
+
+    sub = args[0].lower() if args else "status"
+    rest = list(args[1:])
+
+    if sub in ("status", "info", "doctor"):
+        doc = doctor_report()
+        be = doc.get("backend") or {}
+        sbx_badge = f"● READY ({be.get('version', 'podman')}, image ready)" if doc.get("image_ready") else "○ image not built (`/t sandbox build`)"
+        repo_ok = DEFAULT_IMRE_REPO.is_dir()
+        return "\n".join(
+            [
+                "狸 Imre AOT Python Compiler (via Podman `/sandbox`)",
+                f"  Linux /sandbox: {sbx_badge}",
+                f"  Imre Repo:      {DEFAULT_IMRE_REPO} ({'present ✅' if repo_ok else 'not found'})",
+                "  Binary Cache:   persistent `/cache/cargo/imre-target/release/imre` + SHA-256 ELF cache",
+                "  Usage:",
+                "    /t imre run <script.py> [args...]    Compile (cached!) & run at native -O3 speed",
+                "    /t imre bench <script.py> [args...]  Compare CPython 3 vs Imre -O3 speedup",
+                "    /t imre build <script.py>            Compile & cache the native -O3 binary",
+            ]
+        )
+
+    if sub in ("run", "bench", "benchmark", "build"):
+        if not rest:
+            return f"Usage: /t imre {sub} <path/to/script.py> [script args...]"
+        script = rest[0]
+        s_args = rest[1:]
+        mode = "benchmark" if sub in ("bench", "benchmark") else sub
+        res = run_imre_algo(script_path=script, script_args=s_args, mode=mode)
+        if not res.get("ok"):
+            detail = res.get("error") or res.get("stderr") or res.get("stdout") or "failed"
+            return f"狸 Imre {mode} failed (rc={res.get('returncode')}):\n{detail}"
+        cache_txt = "cache hit ⚡" if res.get("cache_hit") else "compiled -O3"
+        if mode == "benchmark":
+            hdr = (
+                f"狸 Imre Benchmark ({cache_txt} · CPython {res.get('cpython_ms')} ms -> "
+                f"Imre {res.get('imre_ms')} ms · **{res.get('speedup')}× faster**):"
+            )
+            return f"{hdr}\n{res.get('stdout', '')}"
+        if mode == "build":
+            return f"狸 Imre Build OK ({cache_txt} · sha256:{res.get('sha256_prefix')} · {res.get('elapsed_s')}s)\n{res.get('stdout', '')}"
+        return f"狸 Imre Run OK ({cache_txt} · {res.get('imre_ms')} ms native · total {res.get('elapsed_s')}s):\n{res.get('stdout', '')}"
+
+    return (
+        "狸 Imre AOT Algorithm Commands (runs cleanly inside Linux `/sandbox`):\n"
+        "  /t imre status                       Check /sandbox & cached Imre compiler readiness\n"
+        "  /t imre run <script.py> [args...]    AOT-compile (cached) & run typed Python at -O3 speed\n"
+        "  /t imre bench <script.py> [args...]  Benchmark CPython 3 vs Imre -O3 native speed\n"
+        "  /t imre build <script.py>            Compile & cache native binary without running"
+    )
+
+
 def handle_comfy_subcommand(args: Sequence[str]) -> str:
-    """Handle `/t comfy [status|gen <prompt>|view [path]|outputs|nodes|start|stop]`."""
+    """Handle `/t comfy [status|find|use|check|download|gen|3d|view|outputs|nodes|start|stop]`."""
     from tanukura_bento.code_puppy.cartridge_runtime import _run_easel_comfyui
     from tanukura_bento.code_puppy.comfyui_bridge import (
+        _active_cart_and_cheat,
+        _sync_active_cheat_to_deck,
         execute_comfyui_generation,
         get_comfyui_status,
         install_workflow_custom_nodes,
         list_generated_outputs,
         open_output_in_tui_viewer,
+        preflight_comfyui_workflow,
+        prepare_comfyui_workflow,
+        search_comfyui_workflows,
     )
 
     sub = args[0].lower() if args else "status"
@@ -136,19 +439,19 @@ def handle_comfy_subcommand(args: Sequence[str]) -> str:
         gpu_line = (
             f"  GPU: {gpu.get('name', '?')} ({gpu.get('vram_free_gb', 0):.1f}/{gpu.get('vram_total_gb', 0):.1f} GB free)"
             if gpu
-            else "  GPU: (worker offline)"
+            else "  GPU: (worker offline — run `/t comfy start`)"
         )
         ac = st.get("active_cheat")
         cheat_line = (
-            f"  ROM Genie: {ac['code']} · {ac['name']} [{ac['placement']}] ({ac['template_id']})"
+            f"  Active Recipe: {ac['code']} · {ac['name']} [{ac['placement']}]"
             if isinstance(ac, dict)
-            else "  ROM Genie: (none armed)"
+            else "  Active Recipe: (none armed)"
         )
         cli = st.get("comfy_cli") or {}
         cli_line = (
-            f"  comfy-cli: ● {cli.get('version') or 'installed'} ({cli.get('path')})"
+            f"  comfy-cli: ● {cli.get('version') or 'installed'}"
             if cli.get("installed")
-            else "  comfy-cli: ○ not installed (optional for `comfy node install-deps`)"
+            else "  comfy-cli: ○ optional (not needed for built-in templates)"
         )
         lines = [
             f"狸 ComfyUI Studio — {state}",
@@ -158,13 +461,81 @@ def handle_comfy_subcommand(args: Sequence[str]) -> str:
         ]
         for a in st.get("model_audits") or []:
             lines.append(f"  Models: {a.get('summary', '')}")
+        lines.append("  Tip: `/t comfy check` · `/t comfy find <word>` · `/t comfy gen <prompt>` · `/t comfy 3d`")
+        return "\n".join(lines)
+
+    if sub in ("find", "search", "recipes"):
+        query = " ".join(rest).strip()
+        res = search_comfyui_workflows(query, limit=12, check_ready=False)
+        rows = res.get("matches") or []
+        if not rows:
+            return f"狸 No ComfyUI recipes matched {query!r}. Groups: {', '.join(res.get('available_groups') or [])}"
+        hdr = f"狸 ComfyUI Recipes matching {query!r} ({res['shown']}/{res['total_matches']}):" if query else f"狸 ComfyUI Recipes ({res['shown']}/{res['total_matches']}):"
+        lines = [hdr]
+        for r in rows:
+            mark = "★" if r.get("active") else "·"
+            lines.append(f"  {mark} {r['code']}  [{r['group']:<10}]  {r['name']}")
+        lines.append("  Switch with `/t comfy use <name or code>` · Check readiness with `/t comfy check <name or code>`")
+        return "\n".join(lines)
+
+    if sub in ("use", "swap", "select"):
+        query = " ".join(rest).strip()
+        if not query:
+            return "Usage: /t comfy use <name or code>  (e.g. `/t comfy use trellis`, `/t comfy use anima`, `/t comfy use z-image`)"
+        spec, cheat = _active_cart_and_cheat(query)
+        if spec is None or cheat is None:
+            return f"狸 No ComfyUI recipe matched {query!r}. Try `/t comfy find {query}`."
+        _sync_active_cheat_to_deck(spec, cheat)
+        pre = preflight_comfyui_workflow(cheat_code=cheat.code)
+        return _format_preflight_human(pre)
+
+    if sub in ("check", "preflight", "ready"):
+        query = " ".join(rest).strip()
+        pre = preflight_comfyui_workflow(cheat_code=query)
+        return _format_preflight_human(pre)
+
+    if sub in ("download", "prepare", "install-models"):
+        query = " ".join(rest).strip()
+        res = prepare_comfyui_workflow(cheat_code=query, auto_download=True)
+        return _format_preflight_human(res)
+
+    if sub in ("3d", "trellis", "mesh"):
+        img_arg = " ".join(rest).strip() or "latest"
+        res = execute_comfyui_generation(
+            "",
+            input_image=img_arg,
+            cheat_code="1337-6581",
+            auto_open_viewer=True,
+        )
+        if not res.get("ok"):
+            return f"狸 TRELLIS.2 3D: {res.get('error', '3D generation failed')}"
+        meshes = res.get("mesh_files") or []
+        imgs = res.get("image_files") or []
+        lines = [f"狸 ★ 3D Model Generated ({res.get('cheat_code')} · {res.get('elapsed_s')}s)"]
+        if meshes:
+            lines.append(f"  3D Mesh (.glb): {meshes[0]}")
+        elif res.get("primary_file"):
+            lines.append(f"  Output: {res.get('primary_file')}")
+        if imgs:
+            lines.append(f"  Preview: {imgs[0]}")
         return "\n".join(lines)
 
     if sub in ("gen", "generate", "prompt", "run"):
-        prompt_text = " ".join(rest).strip()
-        if not prompt_text:
-            return "Usage: /t comfy gen <prompt text>  (runs active ROM Genie Cheat Code & opens TUI Output Viewer)"
-        res = execute_comfyui_generation(prompt_text, auto_open_viewer=True)
+        # Support optional `--image <path>` (or `--image latest`) cleanly!
+        img_path = ""
+        prompt_tokens: list[str] = []
+        i = 0
+        while i < len(rest):
+            if rest[i] in ("--image", "-i") and i + 1 < len(rest):
+                img_path = rest[i + 1]
+                i += 2
+            else:
+                prompt_tokens.append(rest[i])
+                i += 1
+        prompt_text = " ".join(prompt_tokens).strip()
+        if not prompt_text and not img_path:
+            return "Usage: /t comfy gen [--image <path|latest>] <prompt text>  (or `/t comfy 3d [image.png]`)"
+        res = execute_comfyui_generation(prompt_text, input_image=img_path, auto_open_viewer=True)
         if not res.get("ok"):
             return f"狸 ComfyUI: {res.get('error', 'generation failed')}"
         subs = res.get("substitutions") or []
@@ -215,13 +586,18 @@ def handle_comfy_subcommand(args: Sequence[str]) -> str:
         return f"狸 ComfyUI worker stop: {'stopped' if ok_w else 'failed'} ({note_w})"
 
     return (
-        "狸 ComfyUI Commands:\n"
-        "  /t comfy status               Check live GPU worker, active ROM Genie Cheat Code & comfy-cli\n"
-        "  /t comfy gen <prompt>         Generate with active Cheat Code & pull up in TUI Output Viewer\n"
-        "  /t comfy view [file]          Open latest (or specific) generated image in TUI Output Viewer\n"
-        "  /t comfy outputs              List recently generated ComfyUI outputs\n"
-        "  /t comfy nodes [--execute]    Check/install custom nodes via comfy-cli\n"
-        "  /t comfy start | stop         Start or stop the local RTX 5060 Ti ComfyUI worker"
+        "狸 ComfyUI Studio Commands:\n"
+        "  /t comfy status                     Live GPU worker, active recipe & model summary\n"
+        "  /t comfy find <word>                Search 278 recipes by plain English (e.g. `3d`, `anime`, `video`)\n"
+        "  /t comfy use <name|code>            Switch active recipe (e.g. `trellis`, `anima`, `z-image`)\n"
+        "  /t comfy check [name|code]          Verify all required models & nodes before running\n"
+        "  /t comfy download [name|code]       Download missing models (live %, Pause/Resume, SHA-256)\n"
+        "  /t comfy gen [--image <p>] <prompt> Generate image/video/audio & open in TUI Output Viewer\n"
+        "  /t comfy 3d [image.png]             Turn your latest image (or a file) into 3D .glb with TRELLIS.2\n"
+        "  /t comfy view [file]                Open latest (or specific) generated image in TUI Viewer\n"
+        "  /t comfy outputs                    List recent generated files\n"
+        "  /t comfy nodes [--execute]          Check/install custom nodes via comfy-cli\n"
+        "  /t comfy start | stop               Start or stop local RTX 5060 Ti ComfyUI worker"
     )
 
 
@@ -299,6 +675,9 @@ def handle_tanukura_command(
 
     if sub in ("help", "-h", "--help", "?"):
         return format_help_overview()
+
+    if sub in ("guide", "quickstart", "cheatsheet"):
+        return format_guide_overview()
 
     if sub == "status":
         return format_status_report(puppy_home)
@@ -477,6 +856,12 @@ def handle_tanukura_command(
 
     if sub in ("comfy", "comfyui"):
         return handle_comfy_subcommand(rest)
+
+    if sub in ("cart", "carts", "tts"):
+        return handle_cart_subcommand(rest)
+
+    if sub == "imre":
+        return handle_imre_subcommand(rest)
 
     if sub in ("workflows", "workflow", "next"):
         from tanukura_bento.code_puppy.workflows import handle_workflows_subcommand

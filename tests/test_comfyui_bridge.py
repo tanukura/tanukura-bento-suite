@@ -554,3 +554,69 @@ def test_holistic_multimodal_upload_3d_output_missing_node_detection_and_png_gua
         srv.server_close()
 
 
+def test_human_friendly_guide_cart_comfy_imre_commands_and_tab_completion(tmp_path: Path, monkeypatch) -> None:
+    """`/t guide`, `/t status`, `/t cart`, `/t comfy find/check`, `/t imre status`, and Tab completion all work cleanly."""
+    from types import SimpleNamespace
+
+    from tanukura_tui.cartridge import CartridgeLibrary, builtin_easel_comfyui, builtin_forma_forge
+
+    from tanukura_bento.code_puppy.comfyui_bridge import search_comfyui_workflows
+    from tanukura_bento.code_puppy.commands import format_guide_overview, format_status_report
+    from tanukura_bento.code_puppy.completer import TanukuraCompleter
+
+    lib = CartridgeLibrary(tmp_path / "tanukura" / "cartridges")
+    comfy = builtin_easel_comfyui()
+    forma = builtin_forma_forge()
+    lib.save(comfy)
+    lib.save(forma)
+    monkeypatch.setattr("tanukura_bento.code_puppy.cartridge_runtime.get_puppy_runtime_state_dir", lambda: tmp_path)
+    monkeypatch.setattr("tanukura_bento.code_puppy.cartridge_runtime.shared_cartridge_library", lambda: lib)
+    monkeypatch.setattr("tanukura_bento.code_puppy.comfyui_bridge.shared_cartridge_library", lambda: lib)
+    monkeypatch.setattr("tanukura_bento.code_puppy.guidance.shared_cartridge_library", lambda: lib)
+    monkeypatch.setattr(
+        "tanukura_bento.code_puppy.guidance._probe_comfyui_ports",
+        lambda timeout=0.4: {"online": False, "worker_8189_online": False, "gui_8188_online": False, "active_endpoint": "http://127.0.0.1:8189"},
+    )
+
+    # 1. `/t guide` & `/t help`
+    guide = handle_tanukura_command(["guide"], puppy_home=tmp_path)
+    assert guide == format_guide_overview()
+    assert "Console Carts" in guide and "/t comfy 3d" in guide and "/t imre" in guide
+    help_txt = format_help_overview()
+    assert "/t guide" in help_txt and "/t cart" in help_txt and "/t imre" in help_txt
+
+    # 2. `/t status` shows BOTH Console Carts and Bento Tool Packs
+    st_txt = format_status_report(puppy_home=tmp_path, probe_bento=False)
+    assert "Console Cartridges" in st_txt and "Bento Tool Packs" in st_txt
+
+    # 3. `/t cart` plain-English overview & list
+    cart_st = handle_tanukura_command(["cart"], puppy_home=tmp_path)
+    assert "Console Cartridges" in cart_st
+    cart_ls = handle_tanukura_command(["cart", "list"], puppy_home=tmp_path)
+    assert "forma-forge" in cart_ls
+
+    # 4. Plain-English workflow search (`search_comfyui_workflows` & `/t comfy find`)
+    found = search_comfyui_workflows("anima", limit=5)
+    assert found["ok"] is True and found["total_matches"] >= 1
+    find_out = handle_tanukura_command(["comfy", "find", "anima"], puppy_home=tmp_path)
+    assert "Anima" in find_out
+
+    # 5. `/t imre` help/usage (pure local, no container spawn needed for help)
+    imre_help = handle_tanukura_command(["imre", "help"], puppy_home=tmp_path)
+    assert "/t imre run" in imre_help and "/t imre bench" in imre_help
+
+    # 6. Tab completion covers `cart`, `guide`, `imre`, and new `comfy` subcommands
+    comp = TanukuraCompleter()
+
+    def _complete(cmd: str) -> list[str]:
+        doc = SimpleNamespace(text_before_cursor=cmd, cursor_position=len(cmd))
+        return [c.text for c in comp.get_completions(doc, None)]
+
+    top = _complete("/t ")
+    assert {"cart", "comfy", "guide", "imre"}.issubset(set(top))
+    assert {"3d", "check", "download", "find", "use"}.issubset(set(_complete("/t comfy ")))
+    assert {"cheat", "check", "list", "seat", "start", "status", "stop"}.issubset(set(_complete("/t cart ")))
+    assert {"bench", "build", "run", "status"}.issubset(set(_complete("/t imre ")))
+
+
+

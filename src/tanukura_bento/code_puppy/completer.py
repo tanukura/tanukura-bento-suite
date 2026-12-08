@@ -38,14 +38,17 @@ _TOP_LEVEL_ITEMS: tuple[tuple[str, str], ...] = tuple(
             ("api", "狸 External API capability scanner (OpenAPI/OIDC/MCP) & lossless translator (api-atlas)"),
             ("audio", SUBCOMMANDS["audio"].description),
             ("bento", "狸 Bento Suite · Local service health, ports, Event Bus & Web Hub (:8760)"),
+            ("cart", "狸 Manage [TTS] Console Cartridges (status, list, seat, cheat, check, start, stop)"),
             ("cipher", SUBCOMMANDS["cipher"].description),
-            ("comfy", "狸 ComfyUI ROM Genie runner, comfy-cli custom nodes & TUI Output Viewer"),
+            ("comfy", "狸 ComfyUI Studio (find, use, check, download, gen, 3d, view, start, stop)"),
             ("dash", "狸 Open live 2D Command Center Dashboard (or print snapshot with --once)"),
-            ("disable", "狸 Disable a Tanukura cartridge (or 'all') to save context tokens"),
-            ("enable", "狸 Enable a Tanukura cartridge (or 'all') for the active LLM agent"),
+            ("disable", "狸 Disable a Bento Tool Pack (or 'all') to save context tokens"),
+            ("enable", "狸 Enable a Bento Tool Pack (or 'all') for the active LLM agent"),
             ("folio", SUBCOMMANDS["folio"].description),
+            ("guide", "狸 Plain-English everyday quickstart, examples & TUI hotkey cheat sheet"),
             ("help", "狸 Show Tanukura · Bento slash command cheat sheet"),
             ("image", SUBCOMMANDS["image"].description),
+            ("imre", "狸 Compile & run typed Python algorithms at native -O3 speed via Imre in /sandbox"),
             ("layout", SUBCOMMANDS["layout"].description),
             ("manifest", "狸 Grouped Tanukura tool manifest by function (skim, group, or search)"),
             ("map", "狸 Fast native Rust Python repo-map, symbol query, callers & AST audit"),
@@ -187,14 +190,54 @@ class TanukuraCompleter(_BaseCompleter):
                         )
                 return
 
+            if subcmd_low in ("cart", "carts", "tts"):
+                for k_name, k_meta in (
+                    ("cheat", "Switch active ROM Genie recipe by plain English name or code"),
+                    ("check", "Check if all required models & nodes are ready before running"),
+                    ("list", "List all installed [TTS] Console Cartridges"),
+                    ("seat", "Load/seat a Console Cartridge into the [TTS] deck"),
+                    ("start", "Start local 5060 Ti ComfyUI worker"),
+                    ("status", "Show active Console Cartridge, recipe, and installed carts"),
+                    ("stop", "Stop local 5060 Ti ComfyUI worker cleanly"),
+                ):
+                    if k_name.startswith(partial_low):
+                        yield Completion(
+                            k_name,
+                            start_position=start_pos,
+                            display=k_name,
+                            display_meta=k_meta,
+                        )
+                return
+
+            if subcmd_low == "imre":
+                for i_name, i_meta in (
+                    ("bench", "Benchmark CPython 3 vs Imre -O3 native speed inside /sandbox"),
+                    ("build", "Compile & cache a typed Python file as a native -O3 binary"),
+                    ("run", "AOT-compile (cached!) and run a typed Python script in /sandbox"),
+                    ("status", "Check /sandbox & cached Imre compiler readiness"),
+                ):
+                    if i_name.startswith(partial_low):
+                        yield Completion(
+                            i_name,
+                            start_position=start_pos,
+                            display=i_name,
+                            display_meta=i_meta,
+                        )
+                return
+
             if subcmd_low in ("comfy", "comfyui"):
                 for c_name, c_meta in (
-                    ("gen", "Generate with active ROM Genie Cheat Code & open in TUI Output Viewer"),
+                    ("3d", "Turn your latest image (or a PNG) into a 3D .glb with TRELLIS.2"),
+                    ("check", "Verify all models & nodes are ready before running a recipe"),
+                    ("download", "Download missing models (live %, Pause/Resume, SHA-256)"),
+                    ("find", "Search 278 ComfyUI recipes by plain English (e.g. 3d, anime, video)"),
+                    ("gen", "Generate with active recipe & open in TUI Output Viewer"),
                     ("nodes", "Check or install missing custom nodes via comfy-cli (--execute)"),
                     ("outputs", "List recently generated ComfyUI output files"),
                     ("start", "Start the local RTX 5060 Ti ComfyUI GPU worker"),
-                    ("status", "Show live GPU worker status, active Cheat Code & comfy-cli"),
+                    ("status", "Show live GPU worker status, active recipe & comfy-cli"),
                     ("stop", "Stop the local ComfyUI GPU worker"),
+                    ("use", "Switch active recipe by plain English name or code"),
                     ("view", "Open latest (or specific) generated output in TUI Output Viewer"),
                 ):
                     if c_name.startswith(partial_low):
@@ -360,6 +403,43 @@ class TanukuraCompleter(_BaseCompleter):
                             display_meta=desc,
                         )
                 return
+            return
+
+        if subcmd_low in ("cart", "carts", "tts"):
+            act_token, arg_tail = rem_lstripped.split(" ", 1)
+            if act_token.lower() in ("seat", "load", "use", "insert") and " " not in arg_tail.lstrip():
+                c_partial = arg_tail.lstrip()
+                c_low = c_partial.lower()
+                c_start = -len(c_partial)
+                try:
+                    from tanukura_bento.code_puppy.cartridge_runtime import shared_cartridge_library
+
+                    for spec in shared_cartridge_library().list():
+                        if spec.cart_id.lower().startswith(c_low):
+                            yield Completion(
+                                spec.cart_id,
+                                start_position=c_start,
+                                display=spec.cart_id,
+                                display_meta=f"{spec.name} ({len(spec.cheat_codes)} recipes)",
+                            )
+                except Exception:  # noqa: BLE001
+                    pass
+            return
+
+        if subcmd_low == "imre":
+            act_token, arg_tail = rem_lstripped.split(" ", 1)
+            if act_token.lower() in ("run", "bench", "benchmark", "build"):
+                last_space = arg_tail.rfind(" ")
+                current_token = arg_tail[last_space + 1 :] if last_space >= 0 else arg_tail
+                yield from _complete_local_paths(current_token)
+            return
+
+        if subcmd_low in ("comfy", "comfyui"):
+            act_token, arg_tail = rem_lstripped.split(" ", 1)
+            if act_token.lower() in ("3d", "view", "viewer", "show"):
+                last_space = arg_tail.rfind(" ")
+                current_token = arg_tail[last_space + 1 :] if last_space >= 0 else arg_tail
+                yield from _complete_local_paths(current_token)
             return
 
         if subcmd_low == "oauth":
