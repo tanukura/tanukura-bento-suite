@@ -50,6 +50,7 @@ def format_guide_overview() -> str:
             "HOW IT FITS TOGETHER (2 concepts, no jargon):",
             "  1. Console Carts (`[TTS]` tab + ROM Genie) — your runnable engines:",
             "     • COMFYUI (images, 3D models, video, audio via 278 ROM Genie recipes)",
+            "     • UNSLOTH-FORGE (fine-tuning QLoRA/GRPO models + Canon Manifest continuity engine)",
             "     • FORMA-FORGE (3D CAD & print), SAMURAI-KATANA (coding), DSF-V4.1 (LLM)",
             "  2. Tool Packs (`enabled_cartridges`) — the 9 small helper toolsets Code Puppy",
             "     can toggle on/off to save prompt tokens (chroma-canon, layout-lens, etc.).",
@@ -59,6 +60,7 @@ def format_guide_overview() -> str:
             '  • "take that image and make it 3D with TRELLIS.2"   (uploads latest PNG -> builds .glb)',
             '  • "what video or 3D workflows do we have?"          (searches all 278 recipes)',
             '  • "check if Qwen Image Edit is ready and download"  (checks models/nodes -> downloads %)',
+            '  • "create a canon manifest and fine-tune a character LoRA" (UNSLOTH-FORGE + Canon Guard)',
             '  • "benchmark F:\\path\\algo.py with Imre in /sandbox" (AOT-compiles Python at -O3 speed)',
             "",
             "SIMPLE SLASH COMMANDS (zero memorization needed):",
@@ -71,6 +73,9 @@ def format_guide_overview() -> str:
             "  /t comfy gen <prompt>      Generate an image & pop it open in the TUI Output Viewer",
             "  /t comfy 3d [image.png]    Turn your latest image (or a specific PNG) into a 3D .glb with TRELLIS.2",
             "  /t comfy start | stop      Start or stop local 5060 Ti ComfyUI cleanly",
+            "  /t unsloth status|recipes  Check Unsloth GPU runtime, vault models & ROM Genie training recipes",
+            "  /t unsloth setup [--yes]   Automatically download & configure Unsloth in isolated Linux GPU venv",
+            "  /t unsloth canon init      Create a portable `canon.toml` character/world continuity manifest",
             "  /t imre run|bench <file>   Compile & run typed Python algorithms at native -O3 speed in /sandbox",
             "",
             "TUI DRAWER HOTKEYS:",
@@ -104,6 +109,7 @@ def format_help_overview() -> str:
             ("sync", "  /t sync                    Install/refresh all bento.* Universal Constructor tools"),
             ("tensor", "  /t tensor [models|plan|status|swap|temp c|f|unload]  Cluster & local GPU models (dry-run unless --execute)"),
             ("theme", "  /t theme [bg <id>|list|set <id>] Switch Japanese craft theme or Wagara background"),
+            ("unsloth", "  /t unsloth [status|setup|recipes|use|new|check|download|canon|synth|train|stop|eval]  Unsloth Fine-Tuning & Canon Studio"),
             ("workflow", "  /t workflow <id> [--json]  Inspect exact steps, entrypoints & rollback rules for a workflow"),
             ("workflows", "  /t workflows [--json]      List canonical Tanukura tool-chaining workflows"),
         ),
@@ -650,6 +656,349 @@ def handle_bento_subcommand(args: Sequence[str], *, open_browser: bool = True) -
     )
 
 
+def _format_unsloth_preflight_human(pre: dict) -> str:
+    """Format an `unsloth_bridge` preflight / status dict into clear plain English."""
+    if not pre.get("ok"):
+        return f"狸 Unsloth check failed: {pre.get('error', 'unknown error')}"
+    rec = pre.get("recipe") or {}
+    rt = pre.get("runtime") or {}
+    vault = pre.get("vault") or {}
+    canon = pre.get("canon") or {}
+    vram = pre.get("vram") or {}
+    ready_badge = "✅ READY TO TRAIN" if pre.get("ready") else "⚠️ NEEDS SETUP"
+    rt_badge = (
+        f"✅ READY ({rt.get('gpu_name') or 'GPU'} · {rt.get('distro')})"
+        if rt.get("ready")
+        else f"○ not installed ({rt.get('distro')}; run `/t unsloth setup --yes`)"
+    )
+    lines = [
+        f"狸 UNSLOTH-FORGE · {rec.get('code', '')} {rec.get('name', '')} — {ready_badge}",
+        f"  Config: base={rec.get('base_model')} · method={rec.get('method')} · quant={rec.get('quant')} · r={rec.get('lora_r')} · seq={rec.get('max_seq_len')} · export={rec.get('export_format')}",
+        f"  Runtime: {rt_badge}",
+    ]
+    if vault.get("missing_models"):
+        lines.append(
+            f"  Vault ({vault.get('vault_root')}): missing {', '.join(vault['missing_models'])} "
+            f"(~{float(vault.get('required_download_gb') or 0.0):.1f} GB · {float(vault.get('vault_free_gb') or 0.0):.1f} GB free)"
+        )
+    else:
+        lines.append(f"  Vault ({vault.get('vault_root')}): ✅ {vault.get('resolved_model_dir') or 'base model present'}")
+
+    if vram:
+        v_mark = "✅" if vram.get("fits") else "⚠️"
+        lines.append(
+            f"  VRAM Fit: {v_mark} ~{vram.get('estimated_vram_gb')} GB est / {vram.get('gpu_vram_gb')} GB GPU ({vram.get('recommendation')})"
+        )
+    if canon.get("present"):
+        c_mark = "✅" if canon.get("valid") else "⚠️"
+        lines.append(
+            f"  Canon Manifest: {c_mark} {canon.get('path')} "
+            f"(hash {str(canon.get('canon_hash') or '')[:12]} · {canon.get('entity_count', 0)} entities, {canon.get('fact_count', 0)} facts)"
+        )
+    else:
+        lines.append("  Canon Manifest: none in workspace (optional — run `/t unsloth canon init`)")
+
+    installed_hf = pre.get("installed_hf_models") or []
+    if installed_hf:
+        names = ", ".join(f"{m['name']} ({m['size_gb']}G)" for m in installed_hf[:6])
+        lines.append(f"  Central Vault HF Models ({len(installed_hf)}): {names}")
+
+    run_st = (pre.get("run_status") or {}).get("run") or {}
+    if run_st:
+        lines.append(
+            f"  Latest Run: `{run_st.get('run_id', '')}` [{str(run_st.get('status') or '').upper()}] "
+            f"{run_st.get('message') or ''}"
+        )
+
+    for act in pre.get("next_actions") or []:
+        lines.append(f"  Next: {act}")
+    return "\n".join(lines)
+
+
+def handle_unsloth_subcommand(args: Sequence[str]) -> str:
+    """Handle `/t unsloth [status|setup|recipes|use|new|check|download|canon|synth|train|stop|eval]`."""
+    from tanukura_bento.code_puppy.canon_manifest import (
+        compile_canon_gbnf_grammar,
+        create_starter_canon_manifest,
+        load_canon_manifest,
+        validate_canon_manifest,
+    )
+    from tanukura_bento.code_puppy.unsloth_bridge import (
+        activate_unsloth_recipe,
+        create_custom_unsloth_recipe,
+        evaluate_model_against_canon,
+        get_unsloth_status,
+        preflight_unsloth_recipe,
+        prepare_unsloth_recipe,
+        search_unsloth_recipes,
+        setup_unsloth_runtime,
+        start_unsloth_training,
+        stop_unsloth_training,
+        synthesize_canon_dataset,
+    )
+
+    sub = args[0].lower() if args else "status"
+    rest = list(args[1:])
+
+    def _pop_flag_val(tokens: list[str], *names: str) -> str:
+        for i, tok in enumerate(tokens):
+            for nm in names:
+                if tok == nm and i + 1 < len(tokens):
+                    val = tokens[i + 1]
+                    del tokens[i : i + 2]
+                    return val
+                if tok.startswith(nm + "="):
+                    val = tok.split("=", 1)[1]
+                    del tokens[i]
+                    return val
+        return ""
+
+    if sub in ("status", "info"):
+        recipe = rest[0] if rest else ""
+        return _format_unsloth_preflight_human(get_unsloth_status(recipe=recipe))
+
+    if sub == "setup":
+        do_exec = any(t.lower() in ("--yes", "--execute", "-y") for t in rest)
+        res = setup_unsloth_runtime(execute=do_exec)
+        if not do_exec:
+            return (
+                "狸 Unsloth Auto-Setup Plan (dry-run — no changes made yet):\n"
+                f"  Target: {res.get('distro')} · venv `{res.get('venv_path')}` · CUDA `{res.get('cuda_index')}`\n"
+                "  Installs: uv -> Python 3.12 venv -> PyTorch CUDA + unsloth + trl + peft + bitsandbytes + datasets\n"
+                "  Run `/t unsloth setup --yes` to download and configure Unsloth automatically."
+            )
+        if res.get("ok"):
+            rt = res.get("runtime") or {}
+            return (
+                f"狸 ✅ Unsloth GPU runtime installed & verified on {rt.get('distro')}!\n"
+                f"  GPU: {rt.get('gpu_name')} ({rt.get('gpu_vram_gb')} GB) · packages: {rt.get('packages')}"
+            )
+        return f"狸 ⚠️ Unsloth setup failed (rc={res.get('returncode')}):\n{str(res.get('output_tail') or '')[-600:]}"
+
+    if sub in ("recipes", "list", "find"):
+        query = " ".join(rest).strip()
+        res = search_unsloth_recipes(query=query)
+        rows = res.get("recipes") or []
+        if not rows:
+            return f"狸 No Unsloth recipes matching {query!r}. Run `/t unsloth recipes` to list all."
+        lines = [f"狸 UNSLOTH-FORGE ROM Genie Recipes ({len(rows)} · vault {res.get('vault_root')}):"]
+        for r in rows:
+            star = "★" if r.get("active") else " "
+            v_mark = "✅ in vault" if r.get("vault_ready") else f"↓ ~{r.get('size_gb', 0):.1f}G"
+            lines.append(
+                f"  {star} {r['code']}  [{r['group']:<10}] {r['name']} — {r['base_model']} ({r['method']}, r={r['lora_r']}) [{v_mark}]"
+            )
+        lines.append("  Tip: `/t unsloth use <code|name>` · `/t unsloth new <name> --model ...` · edit knobs in `[ROM GENIE]` tab")
+        return "\n".join(lines)
+
+    if sub == "use":
+        if not rest:
+            return "Usage: /t unsloth use <code|name>  (e.g. `/t unsloth use 1991-A100` or `/t unsloth use scribe`)"
+        res = activate_unsloth_recipe(" ".join(rest))
+        if not res.get("ok"):
+            return f"狸 {res.get('error')}"
+        return (
+            f"狸 ★ Armed UNSLOTH-FORGE recipe `{res['code']}` — {res['name']}\n"
+            f"  Base model: {res['base_model']} · method: {res['method']} · role: {res['canon_role']}\n"
+            "  Next: `/t unsloth check` to verify runtime, vault weights, Canon & VRAM."
+        )
+
+    if sub == "new":
+        toks = list(rest)
+        base_model = _pop_flag_val(toks, "--model", "--base")
+        method = _pop_flag_val(toks, "--method")
+        quant = _pop_flag_val(toks, "--quant")
+        lora_r = _pop_flag_val(toks, "--rank", "--r")
+        max_seq_len = _pop_flag_val(toks, "--seq", "--max-seq-len")
+        lr = _pop_flag_val(toks, "--lr")
+        epochs = _pop_flag_val(toks, "--epochs")
+        export_fmt = _pop_flag_val(toks, "--export")
+        canon_role = _pop_flag_val(toks, "--role")
+        clone_from = _pop_flag_val(toks, "--clone")
+        name = " ".join(toks).strip()
+        if not name:
+            return "Usage: /t unsloth new <Recipe Name> [--model Qwen3-4B-Instruct-2507] [--method sft_qlora|grpo] [--rank 32] [--role persona_actor]"
+        res = create_custom_unsloth_recipe(
+            name,
+            base_model=base_model,
+            method=method,
+            quant=quant,
+            lora_r=lora_r,
+            max_seq_len=max_seq_len,
+            learning_rate=lr,
+            epochs=epochs,
+            export_format=export_fmt,
+            canon_role=canon_role,
+            clone_from=clone_from,
+        )
+        if not res.get("ok"):
+            return f"狸 {res.get('error')}"
+        return (
+            f"狸 ★ Minted custom ROM Genie recipe `{res['code']}` — {res['name']} (saved to unsloth-forge.cart.toml)\n"
+            f"  base={res['base_model']} · method={res['method']} · quant={res['quant']} · r={res['lora_r']} · role={res['canon_role']}"
+        )
+
+    if sub == "check":
+        toks = list(rest)
+        canon_p = _pop_flag_val(toks, "--canon")
+        ds_p = _pop_flag_val(toks, "--dataset")
+        rec = " ".join(toks).strip()
+        return _format_unsloth_preflight_human(preflight_unsloth_recipe(recipe=rec, canon_path=canon_p, dataset_path=ds_p))
+
+    if sub == "download":
+        rec = " ".join(rest).strip()
+        res = prepare_unsloth_recipe(recipe=rec, auto_download=True)
+        head = f"狸 Download result: {res.get('download_summary') or 'base model already present in central Model Vault ✅'}"
+        return head + "\n" + _format_unsloth_preflight_human(res)
+
+    if sub == "canon":
+        c_act = rest[0].lower() if rest else "check"
+        c_rest = list(rest[1:])
+        if c_act == "init":
+            overwrite = any(t.lower() in ("--force", "--overwrite") for t in c_rest)
+            c_rest = [t for t in c_rest if t.lower() not in ("--force", "--overwrite")]
+            world_name = _pop_flag_val(c_rest, "--title", "--world") or "Starter World"
+            genre = _pop_flag_val(c_rest, "--genre") or "grounded-fantasy"
+            dest = Path(c_rest[0]).expanduser().resolve() if c_rest else (Path.cwd() / "canon.toml")
+            if dest.exists() and not overwrite:
+                return f"狸 `{dest}` already exists (pass `--force` to overwrite)."
+            manifest, saved = create_starter_canon_manifest(dest, world_name=world_name, genre=genre)
+            return (
+                f"狸 ✅ Created portable Canon Manifest at `{saved}`\n"
+                f"  world_id={manifest.scope.world_id} · canon_hash={manifest.canon_hash()[:12]} · "
+                f"{len(manifest.entities)} entities, {len(manifest.facts)} facts, {len(manifest.rules)} rules\n"
+                "  Edit this file with your world scope, characters, voice traits & knowledge boundaries, then run `/t unsloth canon check`."
+            )
+        if c_act in ("check", "validate"):
+            target = Path(c_rest[0]).expanduser() if c_rest else (Path.cwd() / "canon.toml")
+            if not target.is_file():
+                return f"狸 Canon Manifest not found at `{target}`. Create one with `/t unsloth canon init`."
+            manifest = load_canon_manifest(target)
+            rep = validate_canon_manifest(manifest)
+            badge = "✅ VALID" if rep["ok"] else "⚠️ INVALID"
+            lines = [
+                f"狸 Canon Manifest `{target}` — {badge}",
+                f"  world={rep['world_id']} · canon_hash={rep['canon_hash'][:16]} · entities={rep['entity_count']} · facts={rep['fact_count']} · rules={rep['rule_count']}",
+            ]
+            for e in rep["errors"]:
+                lines.append(f"  ❌ {e}")
+            for w in rep["warnings"]:
+                lines.append(f"  ⚠️ {w}")
+            return "\n".join(lines)
+        if c_act == "gbnf":
+            target = Path(c_rest[0]).expanduser() if c_rest else (Path.cwd() / "canon.toml")
+            if not target.is_file():
+                return f"狸 Canon Manifest not found at `{target}`."
+            manifest = load_canon_manifest(target)
+            gbnf = compile_canon_gbnf_grammar(manifest)
+            if len(c_rest) >= 2:
+                out_g = Path(c_rest[1]).expanduser().resolve()
+                out_g.write_text(gbnf, encoding="utf-8")
+                return f"狸 ✅ Wrote entity-grounded GBNF grammar to `{out_g}` ({len(manifest.entities)} valid entity IDs)."
+            return gbnf
+        return "Usage: /t unsloth canon [init [canon.toml] [--world id] [--title Name] | check [canon.toml] | gbnf [canon.toml] [out.gbnf]]"
+
+    if sub == "synth":
+        toks = list(rest)
+        out_p = _pop_flag_val(toks, "--out", "-o")
+        rec = _pop_flag_val(toks, "--recipe")
+        ent = _pop_flag_val(toks, "--entity")
+        ep = _pop_flag_val(toks, "--endpoint")
+        mdl = _pop_flag_val(toks, "--model")
+        cnt_raw = _pop_flag_val(toks, "--count", "-n")
+        cnt = int(cnt_raw) if cnt_raw.isdigit() else 12
+        canon_p = toks[0] if toks else "canon.toml"
+        res = synthesize_canon_dataset(
+            canon_p,
+            output_path=out_p,
+            recipe=rec,
+            count=cnt,
+            entity_id=ent,
+            teacher_endpoint=ep,
+            teacher_model=mdl,
+        )
+        if not res.get("ok"):
+            return f"狸 Synth failed: {res.get('error')}"
+        return (
+            f"狸 ✅ Canon-filtered dataset written to `{res['output_path']}`\n"
+            f"  accepted={res['accepted_rows']}/{res['requested_rows']} · rejected={res['rejected_rows']} · canon_hash={str(res['canon_hash'])[:12]}\n"
+            f"  rejection breakdown: {res.get('rejection_reasons') or {}}"
+        )
+
+    if sub == "train":
+        toks = list(rest)
+        do_run = any(t.lower() in ("--run", "--execute") for t in toks)
+        toks = [t for t in toks if t.lower() not in ("--run", "--execute")]
+        rec = _pop_flag_val(toks, "--recipe")
+        canon_p = _pop_flag_val(toks, "--canon")
+        steps_raw = _pop_flag_val(toks, "--steps", "--max-steps")
+        max_steps = int(steps_raw) if steps_raw.isdigit() else -1
+        if not toks:
+            return "Usage: /t unsloth train <dataset.jsonl> [--recipe code] [--canon canon.toml] [--steps N] [--run]"
+        ds_p = toks[0]
+        res = start_unsloth_training(
+            dataset_path=ds_p,
+            recipe=rec,
+            canon_path=canon_p,
+            dry_run=not do_run,
+            max_steps=max_steps,
+        )
+        if not res.get("ok"):
+            blockers = "\n  • ".join(res.get("blockers") or [])
+            return f"狸 Train blocked: {res.get('error')}" + (f"\n  • {blockers}" if blockers else "")
+        if res.get("dry_run"):
+            return (
+                f"狸 Unsloth Training Script Compiled (dry-run · run_id `{res['run_id']}`):\n"
+                f"  Script: `{res['script_path']}`\n"
+                f"  Central LoRA Export: `{res['lora_export_dir']}`\n"
+                f"  Ready to launch: {'✅ YES' if res.get('ready') else '⚠️ Resolve preflight blockers first'}\n"
+                "  Re-run with `--run` to launch background GPU training."
+            )
+        return (
+            f"狸 ★ Launched Unsloth training run `{res['run_id']}` (PID {res.get('host_pid')})\n"
+            f"  Log: `{res['log_path']}`\n"
+            f"  Central Export: `{res['lora_export_dir']}`\n"
+            "  Monitor with `/t unsloth status` · Stop cleanly (saves checkpoint) with `/t unsloth stop`."
+        )
+
+    if sub == "stop":
+        res = stop_unsloth_training()
+        if not res.get("ok"):
+            return f"狸 {res.get('error')}"
+        return f"狸 ✅ {res.get('message')} (run `{res.get('run_id')}`, PID {res.get('pid')})"
+
+    if sub == "eval":
+        toks = list(rest)
+        ep = _pop_flag_val(toks, "--endpoint")
+        mdl = _pop_flag_val(toks, "--model")
+        canon_p = toks[0] if toks else "canon.toml"
+        res = evaluate_model_against_canon(canon_p, endpoint=ep, model=mdl)
+        if not res.get("ok"):
+            return f"狸 Eval failed: {res.get('error')}"
+        lines = [
+            f"狸 Canon Integrity Score: {res['canon_integrity_score']}% ({res['passed_cases']}/{res['total_cases']} passed · hash {str(res['canon_hash'])[:12]})",
+        ]
+        for cat, st in (res.get("categories") or {}).items():
+            lines.append(f"  • {cat:<28} {st['passed']}/{st['total']} ({st['pass_rate_pct']}%)")
+        return "\n".join(lines)
+
+    return (
+        "狸 UNSLOTH-FORGE Commands:\n"
+        "  /t unsloth status                     Inspect GPU runtime, vault base models, active recipe & runs\n"
+        "  /t unsloth setup [--yes]              Dry-run or auto-install Unsloth in isolated Linux GPU venv\n"
+        "  /t unsloth recipes [query]            Browse ROM Genie training recipes & vault readiness\n"
+        "  /t unsloth use <code|name>            Switch active training recipe\n"
+        "  /t unsloth new <name> [--model ...]   Mint a custom ROM Genie config saved to unsloth-forge.cart.toml\n"
+        "  /t unsloth check [recipe]             Run 4-gate preflight (runtime, vault, Canon/dataset, VRAM)\n"
+        "  /t unsloth download [recipe]          Download missing base HF model centrally into F:\\MODELS\n"
+        "  /t unsloth canon [init|check|gbnf]    Create/validate portable canon.toml & compile GBNF grammar\n"
+        "  /t unsloth synth <canon.toml> [...]   Synthesize Canon-filtered JSONL via Teacher endpoint\n"
+        "  /t unsloth train <data.jsonl> [--run] Compile (dry-run) or launch managed Unsloth training\n"
+        "  /t unsloth stop                       Gracefully save checkpoint & stop active run\n"
+        "  /t unsloth eval <canon.toml> --endpoint <url> --model <id>  Grade student Canon adherence"
+    )
+
+
 def dispatch_studio_subcommand(sub_name: str, rest_args: Sequence[str]) -> str:
     """Dispatch `/t <image|svg|layout|audio|schema|folio|mesh|cipher|vm> ...` to its cartridge."""
     spec = SUBCOMMANDS[sub_name]
@@ -862,6 +1211,9 @@ def handle_tanukura_command(
 
     if sub == "imre":
         return handle_imre_subcommand(rest)
+
+    if sub in ("unsloth", "unsloth-forge"):
+        return handle_unsloth_subcommand(rest)
 
     if sub in ("workflows", "workflow", "next"):
         from tanukura_bento.code_puppy.workflows import handle_workflows_subcommand

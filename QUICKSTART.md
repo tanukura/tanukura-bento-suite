@@ -10,6 +10,7 @@ Tanukura has **two separate things** (never mix them up):
 
 1. **Console Carts (`[TTS]` tab + ROM Genie)** — your runnable engines:
    - **`comfyui`** — Image, 3D, Video & Audio studio (278 ROM Genie recipes like **Anima**, **TRELLIS.2**, **Z-Image-Turbo**, **Qwen Image Edit**, **LTX-2.3**)
+   - **`unsloth-forge`** — Standalone Unsloth QLoRA/GRPO fine-tuning studio + portable **Canon Manifest (`canon.toml`)** continuity engine + centralized Model Vault export
    - **`forma-forge`** — 3D CAD & print engine
    - **`samurai-katana`** — Hybrid coding stack
    - **`dsf-v4-1-1017-x2-gb10`** — Dual-Spark TP2 LLM stack
@@ -28,6 +29,7 @@ You don't need to remember any tool names or hex codes. Just ask naturally:
 | Generate an image | `"generate a cyberpunk samurai in anime style"` |
 | Turn that image into 3D | `"take that image we just made and turn it into a 3D model with TRELLIS.2"` |
 | Try any new recipe | `"check if Qwen Image Edit has everything it needs, and download what's missing"` |
+| Fine-tune a grounded model | `"create a canon.toml manifest, check UNSLOTH-FORGE readiness, and prepare a LoRA recipe"` |
 | Run a fast Python algo | `"run F:\path\algo.py with Imre in /sandbox and benchmark it against CPython"` |
 
 Every workflow automatically runs a **4-gate check** before executing:
@@ -61,6 +63,20 @@ Type `/t guide` inside Code Puppy anytime to see this cheat sheet live.
 - `/t comfy 3d [image.png]` — Turn your latest image (or a specific PNG) into a 3D `.glb` with TRELLIS.2
 - `/t comfy view [file]` — Reopen latest (or specific) image in the TUI Output Viewer
 - `/t comfy outputs` — List recently generated files (PNG, GLB, MP4, WAV)
+
+### UNSLOTH-FORGE Studio (Fine-Tuning & Canon Manifest Integrity)
+- `/t unsloth status` — Check Unsloth Linux GPU runtime, central vault HF base models (`F:\MODELS\llm\safetensors\`), active recipe, VRAM fit & training runs
+- `/t unsloth setup [--yes]` — Preview or auto-install the isolated Linux GPU Unsloth `uv` environment
+- `/t unsloth recipes [query]` — Browse built-in & custom ROM Genie fine-tuning recipes (Dialogue, Memory, Systems, GRPO)
+- `/t unsloth use <code|name>` — Switch active training recipe (or tweak all knobs live in the `[ROM GENIE]` Workshop tab)
+- `/t unsloth new <name> [--model ...] [--method ...] [--rank ...]` — Mint a custom Unsloth ROM Genie config saved in `unsloth-forge.cart.toml`
+- `/t unsloth check [recipe]` — Run 4-gate preflight (runtime, central vault weights, Canon/dataset audit, VRAM fit)
+- `/t unsloth download [recipe]` — Download missing base HF model snapshots centrally into `F:\MODELS\llm\safetensors\` (live `%`, Pause/Cancel, `cipher-crest` SHA-256 verified)
+- `/t unsloth canon init` / `check` / `gbnf` — Scaffold & validate a portable `canon.toml` world/character manifest and compile entity-grounded GBNF grammars
+- `/t unsloth synth <canon.toml> [--count N]` — Synthesize Canon-filtered JSONL datasets via any configured OpenAI-compatible Teacher endpoint
+- `/t unsloth train <dataset.jsonl> [--run]` — Compile (dry-run) or launch background GPU training exporting LoRA/GGUF centrally to `F:\MODELS\loras\unsloth\`
+- `/t unsloth stop` — Gracefully save checkpoint (`SIGTERM`) and stop the active run
+- `/t unsloth eval <canon.toml> --endpoint <url> --model <id>` — Grade student Canon adherence across adversarial tests
 
 ### Fast Native Python Algorithms (`/t imre` in Podman `/sandbox`)
 - `/t imre status` — Check Podman `/sandbox` & cached `imre 0.1.5` compiler readiness

@@ -140,8 +140,8 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
     "title": "Tanukura · Bento & TTS Control Plane",
     "description": (
         "[Tanukura · Bento & TTS Control Plane] Inspect live TTS Console Cartridges & ROM Genie Cheat Codes "
-        "(`tts_status`, `tts_list`, `comfyui_status`, `guidance` — e.g. COMFYUI, FORMA-FORGE, SAMURAI-KATANA, "
-        "DSF-V4.1-1017 x2), skim the grouped Tanukura tool manifest (`manifest`), route canonical workflows "
+        "(`tts_status`, `tts_list`, `comfyui_status`, `unsloth_status`, `guidance` — e.g. COMFYUI, UNSLOTH-FORGE, "
+        "FORMA-FORGE, SAMURAI-KATANA, DSF-V4.1-1017 x2), skim the grouped Tanukura tool manifest (`manifest`), route canonical workflows "
         "(`workflows`, `workflow_next`), query the native Rust Python repo-map (`repo_map`), inspect redacted "
         "`key-keep` OAuth 2.0 connections (`oauth_providers`, `oauth_status`), run or inspect durable Podman "
         "`/sandbox` (`sandbox_doctor`, `sandbox_run`), and inspect/switch the 9 Bento MCP Tool Packs & presets "
@@ -165,6 +165,7 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                     "tts_status",
                     "tts_list",
                     "comfyui_status",
+                    "unsloth_status",
                     "guidance",
                     "manifest",
                     "list_presets",
@@ -191,7 +192,8 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                     "Operation to perform: `status` (both Bento MCP Tool Packs AND live TTS Console Cartridges), "
                     "`tts_status` (detailed live TTS Console Deck seated cart, power state, ROM Genie Cheat Code & "
                     "ComfyUI probe), `tts_list` (all installed .cart.toml TTS Console Cartridges), `comfyui_status` "
-                    "(live ComfyUI worker/GUI status, active Cheat Code & comfy-cli status), `guidance` (canonical "
+                    "(live ComfyUI worker/GUI status, active Cheat Code & comfy-cli status), `unsloth_status` "
+                    "(UNSLOTH-FORGE Linux GPU runtime, centralized Model Vault HF models, active recipe & runs), `guidance` (canonical "
                     "Tanukura cartridge taxonomy), `imre_run` / `imre_benchmark` (AOT-compile & execute typed Python "
                     "algorithms at native -O3 speed via F:\\REPOS\\imre inside /sandbox with SHA-256 binary caching), "
                     "or Bento Tool Pack loadout / manifest / workflows / repo_map / OAuth / synergy / sandbox / API Atlas."
@@ -319,6 +321,11 @@ class BentoMCPDispatcher:
             from tanukura_bento.code_puppy.comfyui_bridge import get_comfyui_status
 
             return get_comfyui_status()
+
+        if action == "unsloth_status":
+            from tanukura_bento.code_puppy.unsloth_bridge import get_unsloth_status
+
+            return get_unsloth_status(recipe=target)
 
         if action == "guidance":
             from tanukura_bento.code_puppy.guidance import explain_cartridge_taxonomy

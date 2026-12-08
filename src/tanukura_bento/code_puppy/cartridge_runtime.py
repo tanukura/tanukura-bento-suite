@@ -36,6 +36,7 @@ from tanukura_tui.cartridge import (
     builtin_easel_comfyui,
     builtin_forma_forge,
     builtin_samurai_katana,
+    builtin_unsloth_forge,
 )
 from tanukura_tui.console_deck import ConsoleDeckState
 from tanukura_tui.rom_genie import LLM_HOST_ENDPOINTS
@@ -138,8 +139,10 @@ def shared_cartridge_library() -> CartridgeLibrary:
             lib = CartridgeLibrary(cartridges_dir())
             # Seed built-in application & cluster cartridges once into the live user library if absent,
             # and gently backfill newly added default template settings on existing built-in cheats.
-            # Never re-seed duplicate `easel-comfyui` when the user already has a `comfyui` cart!
-            has_comfyui_cart = any(c.application == "comfyui" for c in lib.list())
+            # Never re-seed duplicate `easel-comfyui` or `unsloth-forge` when the user already has one!
+            existing_carts = lib.list()
+            has_comfyui_cart = any(c.application == "comfyui" for c in existing_carts)
+            has_unsloth_cart = any(c.application == "unsloth" for c in existing_carts)
             builtins: list[CartridgeSpec] = [
                 builtin_samurai_katana(),
                 builtin_dsf_v41_gb10(),
@@ -147,6 +150,8 @@ def shared_cartridge_library() -> CartridgeLibrary:
             ]
             if not has_comfyui_cart:
                 builtins.append(builtin_easel_comfyui())
+            if not has_unsloth_cart:
+                builtins.append(builtin_unsloth_forge())
             for built in builtins:
                 _backfill_builtin_cheat_settings(lib, built)
             _LIBRARY = lib
@@ -315,7 +320,10 @@ def cartridge_code_puppy_target(spec: CartridgeSpec) -> tuple[str, str]:
             model_id = (spec.router.bridge_model_id or "tanukura-tensor").strip()
             return f"openai-chat:{model_id}", (spec.router.bridge_endpoint or "http://127.0.0.1:8766/v1").strip()
 
-    if cheat is not None and spec.application != "comfyui":
+    if spec.application in ("comfyui", "unsloth"):
+        return "", ""
+
+    if cheat is not None and spec.application not in ("comfyui", "unsloth"):
         if cheat.placement.mode == "hybrid-5060ti-sparks" and spec.router.bridge_endpoint:
             model_id = (spec.router.bridge_model_id or "tanukura-tensor").strip()
             return f"openai-chat:{model_id}", spec.router.bridge_endpoint.strip()
@@ -344,7 +352,7 @@ _VALID_REASONING_EFFORTS: frozenset[str] = frozenset({"none", "minimal", "low", 
 
 def _cartridge_model_settings(spec: CartridgeSpec) -> tuple[dict[str, object], set[str]]:
     """Derive strict `ModelSettingsForm`-compatible settings & clear-keys from cart + active ROM Genie Cheat Code."""
-    if spec.application == "comfyui":
+    if spec.application in ("comfyui", "unsloth"):
         return {}, set()
 
     cheat = spec.active_cheat
@@ -1470,7 +1478,9 @@ def _models_for_host_under_placement(
     assigned: list[str] = []
     for dep in deps:
         d = dep.directory.lower()
-        if d in ("text_encoders", "clip", "clip_vision"):
+        if d.startswith("llm"):
+            owner = plc.diffusion_host
+        elif d in ("text_encoders", "clip", "clip_vision"):
             owner = plc.encoder_host
         elif d in ("vae", "background_removal", "controlnet", "upscale_models", "geometry_estimation"):
             owner = plc.aux_host
@@ -1567,6 +1577,24 @@ def audit_cheat_models_across_hosts(
                 continue
 
         if host == "spire-gpu":
+            if spec.application == "unsloth":
+                from tanukura_bento.code_puppy.model_pipeline import find_hf_model_dir_in_vault, resolve_vault_root
+
+                v_roots = vault_roots if vault_roots is not None else [resolve_vault_root()]
+                missing_hf = tuple(
+                    n for n in needed if not any(find_hf_model_dir_in_vault(n, vr) is not None for vr in v_roots)
+                )
+                audits.append(
+                    HostModelAudit(
+                        host=host,
+                        present=len(needed) - len(missing_hf),
+                        total=len(needed),
+                        missing=missing_hf,
+                        reachable=True,
+                        note="central HF vault",
+                    )
+                )
+                continue
             # Build local inventory recursively across `<comfyui>/models`, `extra_model_paths.yaml`, and vaults (`F:\MODELS`).
             root = comfyui_dir if comfyui_dir is not None else _easel_comfyui_dir()
             local_names: set[str] = set()
@@ -1834,10 +1862,28 @@ def preboot_provision_role(
 
     role = _effective_role_for_cheat(role, spec)
     eng = role.engine.strip().lower()
+    role_extras = dict(role.extra_params)
+
+    if role_extras.get("read_only_inference", "").strip().lower() == "true":
+        return True, f"{role.role} standby (read-only)"
 
     def _status(msg: str) -> None:
         if deck is not None and deck.inserted is not None and deck.inserted.cart_id == spec.cart_id:
             deck.set_boot_result(False, "ready", msg)
+
+    if eng == "unsloth":
+        from tanukura_bento.code_puppy.model_pipeline import find_hf_model_dir_in_vault, resolve_vault_root
+        from tanukura_bento.code_puppy.unsloth_bridge import detect_unsloth_runtime
+
+        _status("PRE-BOOT · checking Unsloth Linux GPU runtime & central Model Vault…")
+        rt = detect_unsloth_runtime()
+        cheat = spec.active_cheat
+        base_m = (cheat.setting("base_model", "") if cheat is not None else "") or role.model
+        hf_dir = find_hf_model_dir_in_vault(base_m, resolve_vault_root()) if base_m else None
+        model_note = f"{base_m} in vault" if hf_dir is not None else f"missing {base_m}"
+        if rt.get("ready"):
+            return True, f"unsloth ready · {model_note}"
+        return True, f"needs setup (/t unsloth setup --yes) · {model_note}"
 
     if eng == "forma":
         extras = dict(role.extra_params)
@@ -2005,7 +2051,7 @@ def boot_cartridge_async(spec: CartridgeSpec, deck: ConsoleDeckState) -> None:
             staged = stage_active_cheat_code(spec, spec.active_cheat)
             raw_warns = staged.get("warnings")
             deck.host_warnings = tuple(str(w) for w in raw_warns) if isinstance(raw_warns, list) else ()
-            if spec.application == "comfyui" and spec.active_cheat is not None:
+            if spec.application in ("comfyui", "unsloth") and spec.active_cheat is not None:
                 deck.check_active_manifest(spec=spec, cheat=spec.active_cheat, force=False)
 
             # 4. Sync active workspace repo to the Bridge + reset stale Cart/stream counters + route Code Puppy.
@@ -2016,10 +2062,11 @@ def boot_cartridge_async(spec: CartridgeSpec, deck: ConsoleDeckState) -> None:
             except Exception:  # noqa: BLE001
                 pass
             is_comfy = spec.application == "comfyui"
+            is_app_cart = spec.application in ("comfyui", "unsloth")
             if spec.workflow == "3-tier-hybrid" and bridge_ok:
                 sync_bridge_repo(spec.router.bridge_endpoint)
                 activate_cartridge_in_code_puppy(spec)
-            elif spec.workflow != "3-tier-hybrid" and not is_comfy and alive:
+            elif spec.workflow != "3-tier-hybrid" and not is_app_cart and alive:
                 activate_cartridge_in_code_puppy(spec)
 
             if role_checks and not dead and bridge_ok:
@@ -2027,6 +2074,10 @@ def boot_cartridge_async(spec: CartridgeSpec, deck: ConsoleDeckState) -> None:
                     model_note = next((n for _, ok, n in role_checks if ok and "models" in n), "")
                     suffix = f" · {model_note}" if model_note else ""
                     deck.set_boot_result(True, "ok", f"{spec.name} ONLINE · :8188 + :8189{suffix}")
+                elif spec.application == "unsloth":
+                    trainer_note = next((n for _, ok, n in role_checks if ok and n), "ready")
+                    lvl = "warn" if ("needs setup" in trainer_note or "missing " in trainer_note) else "ok"
+                    deck.set_boot_result(True, lvl, f"{spec.name} ONLINE · {trainer_note}")
                 else:
                     deck.set_boot_result(True, "ok", f"{spec.name} ONLINE · {' + '.join(alive)}")
             elif (spec.workflow == "3-tier-hybrid" and bridge_ok) or (spec.workflow != "3-tier-hybrid" and alive):
@@ -2065,7 +2116,7 @@ def hotswap_cheat_code_async(spec: CartridgeSpec, cheat: CheatCode, deck: Consol
                             _free_comfyui_vram(role.endpoint)
             staged = stage_active_cheat_code(spec, cheat)
             active_spec = spec.with_active_cheat(cheat.code)
-            if spec.application != "comfyui":
+            if spec.application not in ("comfyui", "unsloth"):
                 activate_cartridge_in_code_puppy(active_spec)
                 # If a local LM Studio role is idle and Cheat Code changed its context/parallel, tune it live!
                 for role in active_spec.roles:
@@ -2081,11 +2132,11 @@ def hotswap_cheat_code_async(spec: CartridgeSpec, cheat: CheatCode, deck: Consol
                                 _ensure_lmstudio_model(eff_role, reload_if_loaded=True)
             raw_warns = staged.get("warnings")
             deck.host_warnings = tuple(str(w) for w in raw_warns) if isinstance(raw_warns, list) else ()
-            if spec.application == "comfyui":
+            if spec.application in ("comfyui", "unsloth"):
                 deck.check_active_manifest(spec=active_spec, cheat=cheat, force=False)
             present = int(staged.get("models_present") or 0)
             total = int(staged.get("models_total") or 0)
-            params_tag = cheat.llm_params_summary() if spec.application != "comfyui" else ""
+            params_tag = cheat.llm_params_summary() if spec.application not in ("comfyui", "unsloth") else ""
             params_part = f" · {params_tag}" if params_tag else ""
             if deck.host_warnings:
                 deck.set_boot_result(True, "warn", f"HOT-SWAP {cheat.code} · {deck.host_warnings[0]}")
@@ -2122,6 +2173,14 @@ def shutdown_cartridge_async(spec: CartridgeSpec, deck: ConsoleDeckState) -> Non
                             _free_comfyui_vram(role.endpoint)
                         if easel_role in ("server", "worker"):
                             _run_easel_comfyui("stop", easel_role, timeout=30.0)
+            if spec.application == "unsloth":
+                try:
+                    from tanukura_bento.code_puppy.unsloth_bridge import get_unsloth_run_status, stop_unsloth_training
+
+                    if get_unsloth_run_status().get("active"):
+                        stop_unsloth_training()
+                except Exception:  # noqa: BLE001
+                    pass
             if deck.inserted is not None and deck.inserted.cart_id == spec.cart_id:
                 note = "warm Sparks preserved" if spec.safety.preserve_warm_cluster else "stopped"
                 deck.set_boot_result(False, "ready", f"{spec.name} powered down · {note}")

@@ -50,9 +50,9 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 CARTRIDGE_TAXONOMY_SUMMARY = (
     "Tanukura has TWO distinct cartridge layers — NEVER confuse them:\n"
     "1. TTS Console Cartridges (what the user means by 'cart' / 'cartridge' / 'loaded cart' / 'ROM' / "
-    "'ROM Genie' / 'Cheat Code' / 'ComfyUI cart' / 'Forma cart' / 'Samurai cart'): live compute & engine "
+    "'ROM Genie' / 'Cheat Code' / 'ComfyUI cart' / 'Unsloth cart' / 'Forma cart' / 'Samurai cart'): live compute & engine "
     "ROM recipes (.cart.toml) seated into the [TTS] Console Deck, enhanced by a permanently seated ROM Genie "
-    "(Cheat Codes like `1991-001E Anima: Anime Text to Image`), with power state (ONLINE/OFFLINE), host "
+    "(Cheat Codes like `1991-001E Anima: Anime Text to Image` or `1991-A100 Multi-Persona Character Actor`), with power state (ONLINE/OFFLINE), host "
     "placement (spire-gpu 5060 Ti, spark-a, spark-b, spark-tp2), model manifests, and live local APIs.\n"
     "2. Bento Tool Packs (the 9 static MCP/Pax studio toolsets in `enabled_cartridges`): chroma-canon, "
     "layout-lens, sonic-synthesis, schema-smith, folio-forge, mesh-marshal, cipher-crest, vm-vanguard, "
@@ -275,7 +275,7 @@ def is_tts_console_cartridge_query(name: str) -> dict[str, Any] | None:
                 return _summarize_cartridge_spec(spec)
     except Exception:  # noqa: BLE001
         pass
-    if needle in ("comfy", "comfyui", "easel", "forma", "samurai", "katana", "dsf", "tts"):
+    if needle in ("comfy", "comfyui", "easel", "unsloth", "unsloth-forge", "forma", "samurai", "katana", "dsf", "tts"):
         return {"cart_id": needle, "name": needle.upper(), "application": needle}
     return None
 
@@ -299,10 +299,11 @@ def explain_cartridge_taxonomy(*, puppy_home: Path | None = None, probe_live: bo
         "schema": "tanukura.guidance/v1",
         "summary": CARTRIDGE_TAXONOMY_SUMMARY,
         "terminology_rules": [
-            "When the user says 'cart', 'cartridge', 'loaded cart', 'ROM', 'ROM Genie', 'Cheat Code', 'ComfyUI', 'Forma', 'Samurai', or 'Spark cart', check `tts_console` FIRST — NEVER say a TTS cart does not exist just because it is not one of the 9 Bento Tool Packs.",
-            "TTS Console Cartridges live in `[TTS]` / `[ROM GENIE]` / `[EMULATOR]` as `.cart.toml` compute recipes and are inspected via `tanukura_bento_loadout(action='tts_status')` or `action='comfyui_status'`.",
+            "When the user says 'cart', 'cartridge', 'loaded cart', 'ROM', 'ROM Genie', 'Cheat Code', 'ComfyUI', 'Unsloth', 'Forma', 'Samurai', or 'Spark cart', check `tts_console` FIRST — NEVER say a TTS cart does not exist just because it is not one of the 9 Bento Tool Packs.",
+            "TTS Console Cartridges live in `[TTS]` / `[ROM GENIE]` / `[EMULATOR]` as `.cart.toml` compute recipes and are inspected via `tanukura_bento_loadout(action='tts_status')`, `action='comfyui_status'`, or `action='unsloth_status'`.",
             "Bento Tool Packs (`chroma-canon`, `layout-lens`, `sonic-synthesis`, `schema-smith`, `folio-forge`, `mesh-marshal`, `cipher-crest`, `vm-vanguard`, `axiom-arbiter`) are MCP/Pax studio toolsets toggled via `tanukura_bento_loadout(action='apply_preset'|'enable'|'disable')`.",
-            "To generate images/media or run workflows on the ComfyUI TTS Cartridge, load the `comfyui-studio` capability (unlocks `comfyui_status`, `comfyui_active_workflow`, `comfyui_generate`, `comfyui_run_workflow`, `comfyui_list_outputs`, `comfyui_view_output`, `comfyui_install_nodes`) or use `/t comfy ...`. Generated outputs auto-open in the TUI Output Viewer.",
+            "To generate images/media or run workflows on the ComfyUI TTS Cartridge, load the `comfyui-studio` capability or use `/t comfy ...`. Generated outputs auto-open in the TUI Output Viewer.",
+            "To fine-tune small models (QLoRA/GRPO), manage portable `canon.toml` world/character manifests, synthesize Canon-filtered datasets, or evaluate student models on the `UNSLOTH-FORGE` TTS Cartridge, load the `unsloth-studio` capability or use `/t unsloth ...`.",
         ],
         "tts_console": tts,
         "bento_tool_packs": bento_packs,
@@ -368,9 +369,12 @@ def build_tanukura_agent_guidance(*, puppy_home: Path | None = None, probe_live:
         f"- **Active Bento Tool Packs ({len(enabled_packs)}/{len(CARTRIDGES)}):** {', '.join(enabled_packs) or 'none'}\n"
         "\n"
         "### Tool Routing Rules\n"
-        "- **Never** tell the user a ComfyUI/Forma/Samurai/Spark cart doesn't exist just because it isn't in the 9 Bento Tool Packs.\n"
+        "- **Never** tell the user a ComfyUI/Unsloth/Forma/Samurai/Spark cart doesn't exist just because it isn't in the 9 Bento Tool Packs.\n"
         "- To inspect live TTS Console Cartridges, seated ROM, power state, or active ROM Genie Cheat Code: call "
-        "`tanukura_bento_loadout(action='tts_status')` (or `action='comfyui_status'` / `action='tts_list'`).\n"
+        "`tanukura_bento_loadout(action='tts_status')` (or `action='comfyui_status'` / `action='unsloth_status'` / `action='tts_list'`).\n"
+        "- To fine-tune QLoRA/GRPO models or enforce character/world continuity with a `canon.toml` Canon Manifest on `UNSLOTH-FORGE`: "
+        "load capability **`unsloth-studio`** (`unsloth_status`, `unsloth_search_recipes`, `unsloth_prepare`, `unsloth_canon_init`, "
+        "`unsloth_canon_validate`, `unsloth_synth_dataset`, `unsloth_train`, `unsloth_eval`) or use `/t unsloth ...`.\n"
         "- To generate images/3D/video/audio on ANY ComfyUI TTS Cart Cheat Code: load capability **`comfyui-studio`** "
         "(`comfyui_search_workflows`, `comfyui_prepare_workflow`, `comfyui_generate`, `comfyui_active_workflow`, "
         "`comfyui_run_workflow`, `comfyui_list_outputs`, `comfyui_view_output`, `comfyui_install_nodes`). "

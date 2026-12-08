@@ -1175,6 +1175,29 @@ def create_pax_plugin_class() -> type[Any]:
                     comfy_cap.tools = dict(getattr(comfy_ft, "tools", {}))
                     capabilities.append(comfy_cap)
 
+            # Register native Unsloth Fine-Tuning & Canon Manifest studio tools alongside full/visual loadouts.
+            if enabled_map.get("chroma-canon", True) or enabled_map.get("unsloth", False):
+                with contextlib.suppress(Exception):
+                    from tanukura_bento.code_puppy.unsloth_bridge import (
+                        UNSLOTH_AGENT_SYSTEM_PROMPT,
+                        register_unsloth_tools_on_target,
+                    )
+
+                    unsloth_ft = ft_cls(id="tanukura_unsloth", instructions=UNSLOTH_AGENT_SYSTEM_PROMPT)
+                    register_unsloth_tools_on_target(unsloth_ft)
+                    unsloth_cap = ts_cls(
+                        unsloth_ft,
+                        id="unsloth-studio",
+                        description=(
+                            "TTS UNSLOTH-FORGE Cartridge & Canon Manifest Studio: inspect/provision Unsloth GPU "
+                            "runtime, download base HF models centrally, manage canon.toml world/character "
+                            "manifests, synthesize Canon-filtered datasets, train QLoRA/GRPO adapters & evaluate"
+                        ),
+                        defer_loading=True,
+                    )
+                    unsloth_cap.tools = dict(getattr(unsloth_ft, "tools", {}))
+                    capabilities.append(unsloth_cap)
+
             hooks = hooks_cls(id="tanukura-bento-hooks")
 
             @hooks.on.before_tool_execute

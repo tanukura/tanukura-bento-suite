@@ -66,6 +66,7 @@ _TOP_LEVEL_ITEMS: tuple[tuple[str, str], ...] = tuple(
             ("theme", "狸 Switch Japanese color theme or Wagara background style"),
             ("themes", "狸 Open interactive Theme & Wagara Bento Card Studio TUI"),
             ("tui", "狸 Open interactive Tanukura · Bento Control Center TUI"),
+            ("unsloth", "狸 UNSLOTH-FORGE Fine-Tuning & Canon Manifest Studio (setup, recipes, canon, synth, train, eval)"),
             ("vm", SUBCOMMANDS["vm"].description),
             ("workflow", "狸 Inspect steps, entrypoints & rollback rules for a workflow ID"),
             ("workflows", "狸 List canonical Tanukura tool-chaining workflows (--json)"),
@@ -246,6 +247,30 @@ class TanukuraCompleter(_BaseCompleter):
                             start_position=start_pos,
                             display=c_name,
                             display_meta=c_meta,
+                        )
+                return
+
+            if subcmd_low in ("unsloth", "unsloth-forge"):
+                for u_name, u_meta in (
+                    ("canon", "Create, validate, or compile GBNF grammar from a canon.toml manifest"),
+                    ("check", "Run 4-gate preflight (runtime, central vault, Canon/dataset, VRAM fit)"),
+                    ("download", "Download missing base HF model centrally into F:\\MODELS (cipher-crest verified)"),
+                    ("eval", "Score a student model against the adversarial Canon Integrity Eval Suite"),
+                    ("new", "Mint a custom Unsloth ROM Genie config saved to unsloth-forge.cart.toml"),
+                    ("recipes", "Search UNSLOTH-FORGE ROM Genie training recipes & vault readiness"),
+                    ("setup", "Preview or auto-install Unsloth Linux GPU venv (--yes to install)"),
+                    ("status", "Show Unsloth runtime, vault HF models, active recipe & training runs"),
+                    ("stop", "Gracefully save checkpoint & stop active Unsloth training run"),
+                    ("synth", "Synthesize a Canon-filtered JSONL dataset via Teacher endpoint"),
+                    ("train", "Compile (dry-run) or launch (--run) managed Unsloth training"),
+                    ("use", "Switch active UNSLOTH-FORGE ROM Genie recipe by code or name"),
+                ):
+                    if u_name.startswith(partial_low):
+                        yield Completion(
+                            u_name,
+                            start_position=start_pos,
+                            display=u_name,
+                            display_meta=u_meta,
                         )
                 return
 
