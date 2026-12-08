@@ -447,3 +447,44 @@ def test_unsloth_toolset_commands_and_alphabetical_completer(tmp_path: Path, mon
     sub = [c.text for c in comp.get_completions(_Doc("/t unsloth "), None)]
     assert "canon" in sub and "setup" in sub and "train" in sub
     assert sub == sorted(sub, key=str.lower)
+
+
+def test_phi4_mini_and_llama32_recipes_vram_vault_and_continuity_gbnf(tmp_path: Path, monkeypatch: Any) -> None:
+    """Phi-4-mini (3.8B) continuity/lore auditors & Llama 3.2 (1B/3B) general dialogue integrate cleanly with vault, VRAM & GBNF."""
+    monkeypatch.setenv("TANUKURA_PUPPY_HOME", str(tmp_path / "puppy_home"))
+    vault = tmp_path / "MODELS"
+
+    # Accurate 3.8B / 3.0B / 1.0B parameter extraction & VRAM estimates on 16GB GPU
+    phi_vram = estimate_unsloth_vram_gb("unsloth/Phi-4-mini-instruct", quant="4bit-nf4", max_seq_len=8192, gpu_vram_gb=16.0)
+    assert phi_vram["params_b"] == 3.8
+    assert phi_vram["fits"] is True
+
+    l3_vram = estimate_unsloth_vram_gb("unsloth/Llama-3.2-3B-Instruct", quant="4bit-nf4", max_seq_len=2048, gpu_vram_gb=16.0)
+    assert l3_vram["params_b"] == 3.0
+    assert l3_vram["fits"] is True
+
+    l1_vram = estimate_unsloth_vram_gb("unsloth/Llama-3.2-1B-Instruct", quant="4bit-nf4", max_seq_len=2048, gpu_vram_gb=16.0)
+    assert l1_vram["params_b"] == 1.0
+    assert l1_vram["fits"] is True
+
+    # Vault folder mapping routes Phi-4-mini -> Phi/ and Llama 3.2 -> Llama/
+    cart = builtin_unsloth_forge()
+    lore_cheat = cart.cheat_by_code("C0DE-4380")
+    llama1b_cheat = cart.cheat_by_code("1985-1B00")
+    assert lore_cheat is not None and llama1b_cheat is not None
+    plan_phi = resolve_and_link_cheat_models(cart, lore_cheat, vault_root=vault, state_path=tmp_path / "p_phi.json")
+    plan_l1 = resolve_and_link_cheat_models(cart, llama1b_cheat, vault_root=vault, state_path=tmp_path / "p_l1.json")
+    assert Path(plan_phi.items[0].vault_path) == vault / "llm" / "safetensors" / "Phi" / "Phi-4-mini-instruct"
+    assert Path(plan_l1.items[0].vault_path) == vault / "llm" / "safetensors" / "Llama" / "Llama-3.2-1B-Instruct"
+
+    # `continuity_report` GBNF grammar constrains entity IDs & issue types
+    manifest, _ = create_starter_canon_manifest(tmp_path / "canon.toml")
+    gbnf = compile_canon_gbnf_grammar(manifest, schema_kind="continuity_report")
+    assert '"\\"consistent\\""' in gbnf
+    assert "quest_prereq_conflict" in gbnf
+    assert "npc_keeper_01" in gbnf
+
+    # Search finds Phi-4-mini & Llama 3.2 recipes right away
+    assert search_unsloth_recipes(query="Phi-4-mini", vault_root=vault)["count"] == 2
+    assert search_unsloth_recipes(query="Llama 3.2", vault_root=vault)["count"] == 2
+

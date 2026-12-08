@@ -789,6 +789,22 @@ def compile_canon_gbnf_grammar(manifest: CanonManifest, *, schema_kind: str = "w
             "number ::= [0-9]+ (\".\" [0-9]+)?\n"
             "ws ::= [ \\t\\n]*\n"
         )
+    if schema_kind == "continuity_report":
+        issue_lits = (
+            '"\\"none\\"" | "\\"timeline_conflict\\"" | "\\"knowledge_leak\\"" | '
+            '"\\"deceased_continuity\\"" | "\\"scope_violation\\"" | "\\"quest_prereq_conflict\\""'
+        )
+        return (
+            "root ::= \"{\" ws \"\\\"consistent\\\"\" ws \":\" ws boolean ws \",\" ws "
+            "\"\\\"subject_id\\\"\" ws \":\" ws entity-id ws \",\" ws "
+            "\"\\\"issue_type\\\"\" ws \":\" ws issue-type ws \",\" ws "
+            "\"\\\"explanation\\\"\" ws \":\" ws string ws \"}\"\n"
+            "boolean ::= \"true\" | \"false\"\n"
+            f"entity-id ::= {entity_lits}\n"
+            f"issue-type ::= {issue_lits}\n"
+            'string ::= "\\"" ([^"\\\\] | "\\\\" .)* "\\""\n'
+            "ws ::= [ \\t\\n]*\n"
+        )
     return (
         "root ::= \"{\" ws \"\\\"event_type\\\"\" ws \":\" ws string ws \",\" ws \"\\\"subject_id\\\"\" ws \":\" ws entity-id ws \",\" ws \"\\\"summary\\\"\" ws \":\" ws string ws \"}\"\n"
         f"entity-id ::= {entity_lits}\n"

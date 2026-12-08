@@ -129,10 +129,12 @@ UNSLOTH_AGENT_SYSTEM_PROMPT = (
 
 _MODEL_REPO_DEFAULTS: dict[str, tuple[str, float]] = {
     "Qwen3-4B-Instruct-2507": ("Qwen/Qwen3-4B-Instruct-2507", 7.6),
+    "unsloth/Phi-4-mini-instruct": ("unsloth/Phi-4-mini-instruct", 7.6),
+    "unsloth/Llama-3.2-3B-Instruct": ("unsloth/Llama-3.2-3B-Instruct", 6.4),
+    "unsloth/Llama-3.2-1B-Instruct": ("unsloth/Llama-3.2-1B-Instruct", 2.5),
     "Qwen2.5-Coder-7B-Instruct": ("Qwen/Qwen2.5-Coder-7B-Instruct", 14.5),
     "unsloth/Qwen3-1.7B": ("unsloth/Qwen3-1.7B", 3.4),
     "unsloth/Qwen3-0.6B": ("unsloth/Qwen3-0.6B", 1.2),
-    "unsloth/Llama-3.2-3B-Instruct": ("unsloth/Llama-3.2-3B-Instruct", 6.4),
     "unsloth/gemma-3-4b-it": ("unsloth/gemma-3-4b-it", 8.0),
 }
 
@@ -181,6 +183,10 @@ def _slugify(text: str, fallback: str = "default") -> str:
 
 def _extract_params_billions(model_name: str) -> float:
     low = (model_name or "").lower()
+    if "phi-4-mini" in low or "phi4-mini" in low:
+        return 3.8
+    if "phi-4" in low or "phi4" in low:
+        return 14.0
     m = re.search(r"(\d+(?:\.\d+)?)\s*b(?:\b|[^a-z0-9])", low)
     if m:
         try:
@@ -1088,18 +1094,33 @@ def _build_synth_seeds(
         else "Do not include chain-of-thought tags. "
     )
 
-    if expect_json or canon_role in ("event_scribe", "continuity_auditor", "pacing_director", "scenario_generator", "intent_parser"):
+    if expect_json or canon_role in (
+        "event_scribe",
+        "continuity_auditor",
+        "lore_auditor",
+        "pacing_director",
+        "scenario_generator",
+        "intent_parser",
+    ):
         sys_prompt = (
             f"You are the `{canon_role}` module for `{manifest.scope.world_name}` ({manifest.scope.era}; {manifest.scope.genre}).\n"
             f"Respond ONLY with valid JSON. Only reference these valid entity_ids: {', '.join(valid_ids)}.\n"
             f"Never reference out-of-scope concepts: {', '.join(manifest.scope.out_of_scope_forbidden[:10])}."
         )
-        base_prompts = [
-            f"Produce a grounded `{canon_role}` JSON output referencing active characters in `{manifest.scope.world_name}`.",
-            "Log a world-state observation where a player visits a known location and speaks with a living character.",
-            "Audit a proposed event for continuity errors and output a structured JSON verdict with `subject_id`.",
-            "Generate a solvable structured scenario strictly using existing entities and canon rules.",
-        ]
+        if canon_role in ("continuity_auditor", "lore_auditor"):
+            base_prompts = [
+                f"Audit a proposed quest dialogue script for `{manifest.scope.world_name}` against canonical entity statuses and secret boundaries. Output JSON with keys `consistent`, `subject_id`, `issue_type`, `explanation`.",
+                "Check whether a branching quest prerequisite contradicts known timeline facts or resurrects a deceased entity. Return a strict continuity report JSON.",
+                "Verify a faction lore codex entry for anachronisms, secret leaks, or invalid entity references, returning a canonical JSON verdict.",
+                "Inspect a multi-scene story outline for character knowledge leaks and emit a structured continuity report JSON.",
+            ]
+        else:
+            base_prompts = [
+                f"Produce a grounded `{canon_role}` JSON output referencing active characters in `{manifest.scope.world_name}`.",
+                "Log a world-state observation where a player visits a known location and speaks with a living character.",
+                "Audit a proposed event for continuity errors and output a structured JSON verdict with `subject_id`.",
+                "Generate a solvable structured scenario strictly using existing entities and canon rules.",
+            ]
         for i in range(max(1, count)):
             seeds.append(
                 {
@@ -1111,10 +1132,15 @@ def _build_synth_seeds(
             )
         return seeds
 
-    # Dialogue / persona / companion actor seeds (mixes normal turns + out-of-scope + secret-boundary tests)
+    # Dialogue / persona / companion / ambient actor seeds (mixes normal turns + out-of-scope + secret-boundary tests)
+    ambient_hint = (
+        "Keep the reply snappy (1–2 sentences) suitable for fast real-time ambient NPC dialogue. "
+        if canon_role == "ambient_dialogue"
+        else ""
+    )
     for i in range(max(1, count)):
         ent = target_entities[i % len(target_entities)]
-        sys_prompt = compile_entity_persona_prompt(manifest, ent.id) + "\n" + think_hint
+        sys_prompt = compile_entity_persona_prompt(manifest, ent.id) + "\n" + ambient_hint + think_hint
         bucket = i % 4
         if bucket == 0:
             user_prompt = f"Greet a traveler arriving in {manifest.scope.world_name} and share your perspective."

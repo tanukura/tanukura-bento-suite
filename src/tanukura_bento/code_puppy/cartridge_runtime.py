@@ -113,16 +113,32 @@ def _backfill_builtin_cheat_settings(lib: CartridgeLibrary, built: CartridgeSpec
     if built.application == "comfyui":
         return
     by_code = {c.code: c for c in built.cheat_codes}
+    existing_codes = {c.code for c in existing.cheat_codes}
     changed = False
     updated_spec = existing
     for cur in existing.cheat_codes:
         ref = by_code.get(cur.code)
         if ref is None:
             continue
+        # Upgrade untouched v1 Continuity Auditor preset (`1337-A0D1`) to Phi-4-mini (3.8B, 128K ctx).
+        if (
+            built.application == "unsloth"
+            and cur.code == "1337-A0D1"
+            and cur.name == "Continuity & Canon Auditor"
+            and cur.setting("base_model") == "Qwen3-4B-Instruct-2507"
+        ):
+            updated_spec = updated_spec.with_updated_cheat(ref, activate=False)
+            changed = True
+            continue
         cur_s = cur.settings_dict()
         missing = {k: v for k, v in ref.settings if k not in cur_s}
         if missing:
             updated_spec = updated_spec.with_updated_cheat(cur.with_settings(missing), activate=False)
+            changed = True
+    # Also append any newly added built-in recipes (e.g. Phi-4-mini / Llama 3.2 presets) without clobbering edits.
+    for ref in built.cheat_codes:
+        if ref.code not in existing_codes:
+            updated_spec = updated_spec.with_updated_cheat(ref, activate=False)
             changed = True
     if changed:
         try:
@@ -150,7 +166,7 @@ def shared_cartridge_library() -> CartridgeLibrary:
             ]
             if not has_comfyui_cart:
                 builtins.append(builtin_easel_comfyui())
-            if not has_unsloth_cart:
+            if not has_unsloth_cart or lib.get("unsloth-forge") is not None:
                 builtins.append(builtin_unsloth_forge())
             for built in builtins:
                 _backfill_builtin_cheat_settings(lib, built)
