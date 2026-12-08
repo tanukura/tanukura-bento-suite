@@ -138,12 +138,16 @@ def shared_cartridge_library() -> CartridgeLibrary:
             lib = CartridgeLibrary(cartridges_dir())
             # Seed built-in application & cluster cartridges once into the live user library if absent,
             # and gently backfill newly added default template settings on existing built-in cheats.
-            for built in (
+            # Never re-seed duplicate `easel-comfyui` when the user already has a `comfyui` cart!
+            has_comfyui_cart = any(c.application == "comfyui" for c in lib.list())
+            builtins: list[CartridgeSpec] = [
                 builtin_samurai_katana(),
                 builtin_dsf_v41_gb10(),
-                builtin_easel_comfyui(),
                 builtin_forma_forge(),
-            ):
+            ]
+            if not has_comfyui_cart:
+                builtins.append(builtin_easel_comfyui())
+            for built in builtins:
                 _backfill_builtin_cheat_settings(lib, built)
             _LIBRARY = lib
         return _LIBRARY
@@ -1290,13 +1294,16 @@ def resolve_effective_cheat_models(
     *,
     comfyui_dir: Path | None = None,
 ) -> tuple[CheatModelDep, ...]:
-    """Return concrete `CheatModelDep` entries for `cheat`, expanding family stubs & missing URLs from local ComfyUI templates."""
+    """Return the complete holistic `CheatModelDep` manifest for `cheat`.
+
+    Merges static `cheat.models` with EVERY `properties.models` entry declared inside the local
+    ComfyUI template JSON (including `definitions.subgraphs[]`), filling missing download URLs and
+    appending any template-declared weights missing from static catalog metadata (e.g. `MoGe` /
+    `Pixal3D` in TRELLIS.2).
+    """
     if cheat is None:
         return ()
     has_concrete = bool(cheat.models and any("." in (m.name or "") for m in cheat.models))
-    missing_urls = bool(has_concrete and any(not (m.url or "").strip() for m in cheat.models))
-    if has_concrete and not missing_urls:
-        return cheat.models
     tid = (cheat.template_id or "").strip().lower()
     if not tid:
         return cheat.models
@@ -1321,25 +1328,30 @@ def resolve_effective_cheat_models(
 
     if not has_concrete:
         return cached if cached else cheat.models
-
-    # Enrich any concrete CheatModelDep missing a download URL using local template metadata.
     if not cached:
         return cheat.models
-    url_by_name = {m.name.lower(): m.url for m in cached if m.url}
-    enriched: list[CheatModelDep] = []
-    for dep in cheat.models:
-        if not dep.url and dep.name.lower() in url_by_name:
-            enriched.append(
-                CheatModelDep(
-                    name=dep.name,
-                    directory=dep.directory,
-                    url=url_by_name[dep.name.lower()],
-                    size_gb=dep.size_gb,
-                )
+
+    # The local template JSON (`properties.models` across top-level + subgraphs) is the authoritative
+    # source of truth for real filenames and download URLs. Inherit estimated `size_gb` from any
+    # matching catalog entries without keeping stale catalog placeholder filenames absent from the JSON.
+    cat_by_name = {m.name.lower(): m for m in cheat.models}
+    authoritative: list[CheatModelDep] = []
+    seen: set[str] = set()
+    for tpl in cached:
+        key = tpl.name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        cat = cat_by_name.get(key)
+        authoritative.append(
+            CheatModelDep(
+                name=tpl.name,
+                directory=tpl.directory or (cat.directory if cat else "diffusion_models"),
+                url=tpl.url or (cat.url if cat else ""),
+                size_gb=(cat.size_gb if cat and cat.size_gb > 0 else tpl.size_gb),
             )
-        else:
-            enriched.append(dep)
-    return tuple(enriched)
+        )
+    return tuple(authoritative)
 
 
 def _walk_model_filenames(root: Path, *, max_depth: int = 5) -> set[str]:

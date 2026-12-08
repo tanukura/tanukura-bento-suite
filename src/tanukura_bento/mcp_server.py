@@ -182,6 +182,8 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                     "synergy_check",
                     "sandbox_doctor",
                     "sandbox_run",
+                    "imre_run",
+                    "imre_benchmark",
                     "api_scan",
                     "api_list",
                 ],
@@ -190,8 +192,9 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                     "`tts_status` (detailed live TTS Console Deck seated cart, power state, ROM Genie Cheat Code & "
                     "ComfyUI probe), `tts_list` (all installed .cart.toml TTS Console Cartridges), `comfyui_status` "
                     "(live ComfyUI worker/GUI status, active Cheat Code & comfy-cli status), `guidance` (canonical "
-                    "Tanukura cartridge taxonomy), or Bento Tool Pack loadout / manifest / workflows / repo_map / "
-                    "OAuth / synergy / sandbox / API Atlas operations."
+                    "Tanukura cartridge taxonomy), `imre_run` / `imre_benchmark` (AOT-compile & execute typed Python "
+                    "algorithms at native -O3 speed via F:\\REPOS\\imre inside /sandbox with SHA-256 binary caching), "
+                    "or Bento Tool Pack loadout / manifest / workflows / repo_map / OAuth / synergy / sandbox / API Atlas."
                 ),
                 "default": "status",
             },
@@ -206,8 +209,14 @@ _LOADOUT_META_TOOL_SCHEMA: dict[str, Any] = {
                     "optional provider ID for `oauth_status`/`oauth_scopes`; domain/URL for `oauth_discover`; "
                     "short description of a new tool/feature for `synergy_check`; "
                     "shell command string for `sandbox_run`; "
+                    "host `.py` script path OR inline typed Python source for `imre_run`/`imre_benchmark`; "
                     "remote URL (`<url>` or `<api_id>=<url>`) for `api_scan`; or optional `<api_id>` for `api_list`."
                 ),
+            },
+            "args": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Optional CLI argument list passed to the compiled binary for `imre_run` / `imre_benchmark`.",
             },
             "save": {
                 "type": "boolean",
@@ -508,18 +517,36 @@ class BentoMCPDispatcher:
             if sbx_src.is_dir() and str(sbx_src) not in sys.path:
                 sys.path.insert(0, str(sbx_src))
             try:
-                from tanukura_sandbox.cli import main as sandbox_main
+                from tanukura_sandbox.runner import _encode_bash_script, run_sandbox
             except ImportError as exc:
                 return {"ok": False, "error": f"tanukura-sandbox unavailable: {exc}"}
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                rc = sandbox_main(["run", "--json", "--", "bash", "-lc", target])
-            raw = buf.getvalue().strip()
+            res = run_sandbox(_encode_bash_script(target), label="mcp-sandbox-run")
+            return {"ok": res.returncode == 0, "returncode": res.returncode, "sandbox": res.to_dict()}
+
+        if action in ("imre_run", "imre_benchmark"):
+            if not target:
+                return {
+                    "ok": False,
+                    "error": f"Missing `target` (host `.py` path or inline typed Python source) for `{action}`.",
+                }
+            sbx_src = Path(__file__).resolve().parents[3] / "tanukura-tools" / "tanukura-sandbox" / "src"
+            if sbx_src.is_dir() and str(sbx_src) not in sys.path:
+                sys.path.insert(0, str(sbx_src))
             try:
-                parsed = json.loads(raw) if raw else {}
-            except ValueError:
-                parsed = {"output": raw}
-            return {"ok": rc == 0, "returncode": rc, "sandbox": parsed}
+                from tanukura_sandbox.runner import run_imre_algo
+            except ImportError as exc:
+                return {"ok": False, "error": f"tanukura-sandbox unavailable: {exc}"}
+            raw_args = arguments.get("args")
+            script_args = [str(a) for a in raw_args] if isinstance(raw_args, list) else []
+            cand_path = Path(target).expanduser()
+            is_file_target = ("\n" not in target) and cand_path.is_file()
+            mode = "benchmark" if action == "imre_benchmark" else "run"
+            return run_imre_algo(
+                script_path=cand_path if is_file_target else None,
+                code="" if is_file_target else target,
+                script_args=script_args,
+                mode=mode,
+            )
 
         if action in ("api_scan", "api_list"):
             atlas_src = Path(__file__).resolve().parents[3] / "tanukura-tools" / "api-atlas" / "src"

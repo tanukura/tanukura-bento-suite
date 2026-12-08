@@ -395,3 +395,162 @@ def test_tts_cartridge_guidance_always_on_capability_and_mcp_control_plane(tmp_p
     assert "TTS Console Cartridge" in err_msg
     assert "tts_status" in err_msg
 
+
+def test_holistic_multimodal_upload_3d_output_missing_node_detection_and_png_guard(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Holistic workflow handles LoadImage upload, Save3DAdvanced .glb output, missing nodes, and rejects PNG workflow_path."""
+    import http.server
+    import threading
+
+    from tanukura_bento.code_puppy.comfyui_bridge import (
+        compile_ui_workflow_to_api_prompt,
+        execute_comfyui_workflow_file,
+    )
+    from tanukura_bento.mcp_server import _LOADOUT_META_TOOL_SCHEMA
+
+    # 1. MCP schema exposes imre_run & imre_benchmark
+    actions = _LOADOUT_META_TOOL_SCHEMA["inputSchema"]["properties"]["action"]["enum"]
+    assert "imre_run" in actions and "imre_benchmark" in actions
+
+    # 2. Passing a PNG as workflow_path returns a clean structured error (NEVER raw JSONDecodeError!)
+    img_path = tmp_path / "samurai.png"
+    img_path.write_bytes(_make_test_png(16, 16))
+    bad = execute_comfyui_workflow_file(str(img_path))
+    assert bad["ok"] is False
+    assert "input_image" in bad["error"]
+
+    # 3. Missing custom node + missing COMBO weight are caught in compiler metadata
+    wf_3d = {
+        "nodes": [
+            {"id": 1, "type": "LoadImage", "widgets_values": ["placeholder.png", "image"], "inputs": [], "outputs": [{"name": "IMAGE", "links": [1]}]},
+            {
+                "id": 2,
+                "type": "CustomTrellisNode",
+                "properties": {"cnr_id": "comfyui-trellis2"},
+                "widgets_values": ["missing_trellis.safetensors"],
+                "inputs": [{"name": "image", "type": "IMAGE", "link": 1}],
+                "outputs": [{"name": "MESH", "links": [2]}],
+            },
+            {
+                "id": 3,
+                "type": "Save3DAdvanced",
+                "widgets_values": ["3d/Samurai", {}, 1024, 1024],
+                "inputs": [{"name": "model_3d", "type": "FILE_3D_GLB", "link": 2}],
+                "outputs": [],
+            },
+        ],
+        "links": [[1, 1, 0, 2, 0, "IMAGE"], [2, 2, 0, 3, 0, "FILE_3D_GLB"]],
+    }
+    partial_obj_info = {
+        "LoadImage": {"input": {"required": {"image": [["placeholder.png"]]}}},
+        "Save3DAdvanced": {
+            "output_node": True,
+            "input": {
+                "required": {
+                    "model_3d": ["FILE_3D_GLB"],
+                    "filename_prefix": ["STRING"],
+                    "viewport_state": ["LOAD3D"],
+                    "width": ["INT"],
+                    "height": ["INT"],
+                }
+            },
+        },
+    }
+    _, meta_missing = compile_ui_workflow_to_api_prompt(wf_3d, partial_obj_info)
+    assert "CustomTrellisNode" in meta_missing["missing_node_types"]
+    assert "comfyui-trellis2" in meta_missing["missing_node_packages"]
+    assert "3d_mesh" in meta_missing["output_modalities"]
+    assert len(meta_missing["load_image_nodes"]) == 1
+
+    # 4. Full loopback mock: POST /upload/image + POST /prompt + Save3DAdvanced .glb output capture!
+    uploaded_names: list[str] = []
+    submitted: list[dict] = []
+    full_obj_info = {
+        **partial_obj_info,
+        "CustomTrellisNode": {
+            "input": {"required": {"image": ["IMAGE"], "model_name": [["trellis_v2.safetensors"]]}}
+        },
+    }
+    wf_3d_ok = json.loads(json.dumps(wf_3d))
+    wf_3d_ok["nodes"][1]["widgets_values"] = ["trellis_v2.safetensors"]
+    wf_json = tmp_path / "trellis3d.json"
+    wf_json.write_text(json.dumps(wf_3d_ok), encoding="utf-8")
+
+    class _Mock3DComfy(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_GET(self):  # noqa: N802
+            if self.path == "/object_info":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(full_obj_info).encode())
+            elif self.path == "/history/pid-3d":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                hist = {
+                    "pid-3d": {
+                        "status": {"completed": True, "status_str": "success"},
+                        "outputs": {
+                            "3": {
+                                "result": [{"filename": "Samurai_00001.glb", "subfolder": "3d", "type": "output"}]
+                            }
+                        },
+                    }
+                }
+                self.wfile.write(json.dumps(hist).encode())
+            elif self.path.startswith("/view?"):
+                self.send_response(200)
+                self.send_header("Content-Type", "model/gltf-binary")
+                self.end_headers()
+                self.wfile.write(b"glTF\x02\x00\x00\x00MOCKGLB")
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def do_POST(self):  # noqa: N802
+            n = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(n)
+            if self.path == "/upload/image":
+                uploaded_names.append("samurai.png")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"name": "samurai.png", "subfolder": "", "type": "input"}).encode())
+            elif self.path == "/prompt":
+                submitted.append(json.loads(body.decode()))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"prompt_id": "pid-3d"}).encode())
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Mock3DComfy)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        monkeypatch.setattr(
+            "tanukura_bento.code_puppy.comfyui_bridge.resolve_comfyui_endpoint",
+            lambda *a, **kw: (f"http://127.0.0.1:{port}", True, {}),
+        )
+        monkeypatch.setattr("tanukura_bento.code_puppy.comfyui_bridge._easel_comfyui_dir", lambda: None)
+        monkeypatch.setattr("tanukura_bento.code_puppy.comfyui_bridge.get_puppy_runtime_state_dir", lambda: tmp_path)
+
+        res = execute_comfyui_workflow_file(str(wf_json), input_image=str(img_path), auto_open_viewer=False)
+        assert res["ok"] is True
+        assert uploaded_names == ["samurai.png"]
+        assert submitted[0]["prompt"]["1"]["inputs"]["image"] == "samurai.png"
+        assert len(res["mesh_files"]) == 1
+        assert Path(res["mesh_files"][0]).is_file()
+        assert res["primary_file"].endswith(".glb")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
