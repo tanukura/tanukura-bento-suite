@@ -111,15 +111,42 @@ def _shutdown_bento_runtime() -> None:
             fn()
 
 
+def _resolve_code_puppy_entry():
+    """Resolve Code Puppy's CLI entrypoint with resilient fallbacks across upgrades."""
+    candidates = (
+        ("code_puppy.main", "main_entry"),
+        ("code_puppy.main", "main"),
+        ("code_puppy.cli", "main"),
+    )
+    last_err: Exception | None = None
+    for mod_name, attr_name in candidates:
+        try:
+            mod = __import__(mod_name, fromlist=[attr_name])
+            fn = getattr(mod, attr_name, None)
+            if callable(fn):
+                return fn
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+    raise ImportError(
+        "Could not locate Code Puppy entrypoint (tried code_puppy.main:main_entry, "
+        "code_puppy.main:main, code_puppy.cli:main). Run `bento puppy-doctor check` for diagnostics."
+    ) from last_err
+
+
 def main() -> None:
-    """Patch the splash and the banner, then hand over to Code Puppy."""
+    """Patch the splash and the banner (failing open on upgrade drift), then hand over to Code Puppy."""
     sys.argv = ["pup", *sys.argv[1:]]  # a bare launch keeps its splash
     _ensure_utf8_output()
     _clear_fresh_terminal()
-    patch_splash()
-    patch_banner()
-    from code_puppy.main import main_entry
+    for takeover_fn in (patch_splash, patch_banner):
+        try:
+            takeover_fn()
+        except Exception as exc:  # noqa: BLE001 - never block Code Puppy boot on cosmetic takeover drift
+            if os.environ.get("TANUKURA_DEBUG_TAKEOVER"):
+                with suppress(Exception):
+                    sys.stderr.write(f"[tanukura-pup] skipped {takeover_fn.__name__}: {exc}\n")
 
+    main_entry = _resolve_code_puppy_entry()
     try:
         main_entry()
     finally:

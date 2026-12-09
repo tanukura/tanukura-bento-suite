@@ -1902,20 +1902,29 @@ def install_splash_takeover(
         return False
     try:
         from code_puppy import splash as splash_module
-    except ImportError:
+    except Exception:  # noqa: BLE001
         return False
-    _register_basic_colours()
-    splash_class = splash_module.Splash
+    try:
+        _register_basic_colours()
+    except Exception:  # noqa: BLE001
+        pass
+    splash_class = getattr(splash_module, "Splash", None)
+    if not isinstance(splash_class, type):
+        return False
     if getattr(splash_class, "_tanukura_takeover", False):
         return True
 
-    original_frame = splash_class.frame
-    original_stop = splash_class.stop
+    original_frame = getattr(splash_class, "frame", None)
+    original_stop = getattr(splash_class, "stop", None)
+    if not callable(original_frame) or not callable(original_stop):
+        return False
     _STATE["caption"] = getattr(splash_module, "caption", None)
 
     def _adopt(splash: object, tick: int, columns: int, lines: int) -> None:
         """Swap the running splash's scene for the dispatcher, once."""
         if getattr(splash, "_tanukura_intro", None) is not None:
+            return
+        if not hasattr(splash, "_scene"):
             return
         _STATE["finale"] = False
         _STATE["finale_tick"] = None

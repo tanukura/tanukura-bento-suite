@@ -671,8 +671,14 @@ class ChatFrame:
         # The drawer always ends at the terminal's right edge, `DRAWER_TOP_ROW` rows down, so this
         # pins the wagara to the terminal's top-right corner: resizing either keeps it in place.
         self._drawer_origin = (width, DRAWER_TOP_ROW)
-        canvas = render_wagara_canvas(width, body, now_ts=self.clock(), origin=self._drawer_origin)
         sections = self.drawer_lines(width, body)
+        # Only compute the fallback Wagara canvas when `sections` does not already fill `body`
+        # (e.g. TTS/Tensor/ROM Genie panels already compose their own Wagara background over all `body` rows).
+        canvas = (
+            render_wagara_canvas(width, body, now_ts=self.clock(), origin=self._drawer_origin)
+            if len(sections) < body
+            else []
+        )
         rows: list[str] = []
         for index in range(body):
             if index < len(sections):

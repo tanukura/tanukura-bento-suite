@@ -280,3 +280,53 @@ def test_shutdown_runtime_stops_pollers_and_local_tensor_services_only_when_last
     monkeypatch.setattr(bento_editor_module, "_other_tensor_clients_active", lambda _p=8765: False)
     assert bento_editor_module._stop_local_tensor_services_if_last_client() is True
     assert ran == [["tanukura-tensor", "services", "stop", "--heal"]]
+
+
+def test_chat_typing_skips_drawer_rerender_and_tick_never_double_stamps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Typing in chat must not re-render the right drawer on every keystroke, and tick() must not double-stamp."""
+
+    class _PaintingTickEditor(_TickingEditor):
+        def feed(self, key: str, data: str = "") -> None:
+            super().feed(key, data)
+            self.paint()
+
+        def tick(self) -> float:
+            self.paint()
+            return super().tick()
+
+    frame = ChatFrame(compute=ComputePanel())
+    set_frame(frame)
+    editor = bento_editor_class(_PaintingTickEditor)(
+        console=_Console(), output=_Output(), panel=lambda glyph: (glyph,)
+    )
+    split_calls = 0
+    orig_split = editor.bento.split_column
+
+    def _counting_split(width: int, height: int):
+        nonlocal split_calls
+        split_calls += 1
+        return orig_split(width, height)
+
+    monkeypatch.setattr(editor.bento, "split_column", _counting_split)
+
+    # 1. Initial paint renders drawer once
+    editor.paint()
+    assert split_calls == 1
+
+    # 2. Rapid typing burst (10 chars at 30ms intervals) must NOT re-render the right drawer
+    for ch in "hello pup!":
+        editor.now += 0.03
+        editor.feed("char", ch)
+    assert split_calls == 1
+
+    # 3. Single tick where super().tick() already called paint() must stamp chrome ONLY once
+    editor.output.output.writes.clear()
+    editor.now += 0.25  # past typing quiet window & animation interval
+    editor.tick()
+    assert len(editor.output.output.writes) == 1
+    assert split_calls == 2
+
+    # 4. Drawer chord immediately forces a fresh render even inside a quiet window
+    editor.feed("alt-left", "")
+    assert split_calls == 3
+

@@ -1212,6 +1212,11 @@ def handle_tanukura_command(
     if sub == "imre":
         return handle_imre_subcommand(rest)
 
+    if sub in ("doctor", "puppy-doctor", "upgrade-guard"):
+        from tanukura_bento.code_puppy.upgrade_guard import handle_doctor_subcommand
+
+        return handle_doctor_subcommand(rest, puppy_home=puppy_home)
+
     if sub in ("unsloth", "unsloth-forge"):
         return handle_unsloth_subcommand(rest)
 

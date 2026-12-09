@@ -539,6 +539,80 @@ def puppy_cli(
     typer.echo(handle_tanukura_command(tokens))
 
 
+@app.command("puppy-doctor")
+def puppy_doctor_cli(
+    action: Annotated[str, typer.Argument(help="check | snapshot | list | restore")] = "check",
+    target: Annotated[str | None, typer.Argument(help="Optional snapshot label (for `snapshot`) or snapshot ID/path (for `restore`)")] = None,
+    dry_run: bool = typer.Option(False, "--dry-run", help="Verify snapshot checksums without modifying live files (for `restore`)"),
+    json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON only"),
+) -> None:
+    """Code Puppy / pydantic-ai-pax Upgrade Guard: verify all 10 integration seams, snapshot before upgrade, or restore."""
+    from tanukura_bento.code_puppy.upgrade_guard import (
+        create_upgrade_snapshot,
+        format_seam_check_text,
+        format_snapshot_text,
+        list_upgrade_snapshots,
+        restore_upgrade_snapshot,
+        run_puppy_seam_check,
+    )
+
+    act = action.strip().lower()
+    if act in ("check", "seams", "status"):
+        report = run_puppy_seam_check()
+        if json_out:
+            typer.echo(json.dumps(report, indent=2, ensure_ascii=False))
+        else:
+            typer.echo(format_seam_check_text(report))
+        if not report.get("ok"):
+            raise typer.Exit(code=1)
+        return
+
+    if act in ("snapshot", "backup", "save"):
+        res = create_upgrade_snapshot(label=target or "")
+        if json_out:
+            typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            typer.echo(format_snapshot_text(res))
+        return
+
+    if act in ("list", "snapshots", "ls"):
+        snaps = list_upgrade_snapshots()
+        if json_out:
+            typer.echo(json.dumps(snaps, indent=2, ensure_ascii=False))
+            return
+        if not snaps:
+            typer.echo("No Code Puppy upgrade snapshots found. Run `bento puppy-doctor snapshot` before upgrading.")
+            return
+        for s in snaps:
+            typer.echo(
+                f"{s['snapshot_id']}  code-puppy={s['code_puppy_version']}  pax={s['pydantic_ai_pax_version']}  files={s['file_count']}  path={s['path']}"
+            )
+        return
+
+    if act == "restore":
+        if not target:
+            typer.echo("Usage: bento puppy-doctor restore <snapshot-id-or-path> [--dry-run]", err=True)
+            raise typer.Exit(code=2)
+        res = restore_upgrade_snapshot(target, dry_run=dry_run)
+        if json_out:
+            typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
+        elif res.get("ok"):
+            if dry_run:
+                typer.echo(f"Dry-run OK: verified {res['verified_files']} files in {res['snapshot_id']}.")
+            else:
+                typer.echo(
+                    f"Restored {res['restored_count']} files from {res['snapshot_id']} "
+                    f"(safety backup saved at {res['pre_restore_backup']})."
+                )
+        else:
+            typer.echo(f"Restore failed: {res.get('error')}", err=True)
+            raise typer.Exit(code=1)
+        return
+
+    typer.echo(f"Unknown action {action!r}. Expected: check | snapshot | list | restore", err=True)
+    raise typer.Exit(code=2)
+
+
 @app.command(
     "oauth",
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},

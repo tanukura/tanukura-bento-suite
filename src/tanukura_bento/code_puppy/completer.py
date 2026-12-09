@@ -42,6 +42,7 @@ _TOP_LEVEL_ITEMS: tuple[tuple[str, str], ...] = tuple(
             ("cipher", SUBCOMMANDS["cipher"].description),
             ("comfy", "狸 ComfyUI Studio (find, use, check, download, gen, 3d, view, start, stop)"),
             ("dash", "狸 Open live 2D Command Center Dashboard (or print snapshot with --once)"),
+            ("doctor", "狸 Code Puppy Upgrade Guard: probe all 10 Pax seams, snapshot before upgrade, or restore"),
             ("disable", "狸 Disable a Bento Tool Pack (or 'all') to save context tokens"),
             ("enable", "狸 Enable a Bento Tool Pack (or 'all') for the active LLM agent"),
             ("folio", SUBCOMMANDS["folio"].description),
@@ -271,6 +272,22 @@ class TanukuraCompleter(_BaseCompleter):
                             start_position=start_pos,
                             display=u_name,
                             display_meta=u_meta,
+                        )
+                return
+
+            if subcmd_low == "doctor":
+                for d_name, d_meta in (
+                    ("check", "Probe all 10 Code Puppy / Pax integration seams & show version deltas"),
+                    ("list", "List saved pre-upgrade snapshots"),
+                    ("restore", "Verify SHA-256 checksums and restore a saved pre-upgrade snapshot"),
+                    ("snapshot", "Create a verified pre-upgrade backup + ROLLBACK.txt sheet"),
+                ):
+                    if d_name.startswith(partial_low):
+                        yield Completion(
+                            d_name,
+                            start_position=start_pos,
+                            display=d_name,
+                            display_meta=d_meta,
                         )
                 return
 

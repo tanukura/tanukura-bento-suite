@@ -51,7 +51,7 @@ import traceback
 import urllib.request
 import weakref
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -125,6 +125,10 @@ _RESTORE_CURSOR = "\x1b8"
 
 _CLIPBOARD_POLL_S = 0.5
 """How often the clipboard is asked whether a screenshot is waiting; the probe never opens it."""
+_DRAWER_ANIM_INTERVAL_S = 0.10
+"""Right-drawer background animation cadence (~10 FPS) to keep typing lag-free on ConPTY."""
+_TYPING_QUIET_WINDOW_S = 0.16
+"""Pause background drawer re-renders briefly while the user is actively typing in chat."""
 
 _CLIPBOARD_HINT = "clipboard image · alt+v"
 
@@ -584,8 +588,13 @@ class BentoEditorMixin:
     """Add the Bento title bar, drawer column and Ctrl+D to a `LivePrompt` without taking its screen away."""
 
     def __init__(self, **kwargs: Any) -> None:
-        kwargs["full_screen"] = True
-        super().__init__(**kwargs)
+        kwargs_with_fs = dict(kwargs)
+        kwargs_with_fs["full_screen"] = True
+        try:
+            super().__init__(**kwargs_with_fs)
+        except TypeError:
+            # Fail-open if a future pydantic-ai-pax removes or renames `full_screen`.
+            super().__init__(**kwargs)
         _STATE["editor"] = weakref.ref(self)
         self.bento = current_frame()
         # Every new editor session starts with a clean chat pane and cleared prior terminal scrollback.
@@ -593,11 +602,20 @@ class BentoEditorMixin:
         self.bento.scroll = 0
         if getattr(self.console, "is_terminal", False):
             clear_terminal_scrollback(getattr(self.console, "file", None))
-        self.output.full_screen = True
+        if getattr(self, "output", None) is not None:
+            with suppress(Exception):
+                self.output.full_screen = True
         self._terminal = self.console  # the real console: pax may only ever see a narrowed size
         self._pax_panel = getattr(self, "panel", None)
         if callable(self._pax_panel):
             self.panel = self._bento_panel
+        self._drawer_dirty = True
+        self._drawer_cache_key: tuple[Any, ...] | None = None
+        self._drawer_last_lines: list[str] = []
+        self._drawer_last_left_w: int = -1
+        self._drawer_rendered_at: float = -1.0
+        self._typing_until: float = -1.0
+        self._stamped_this_tick: bool = False
         self._header_row = self._install_header_row()
         self._install_frame_split()
         self._pax_feed = getattr(self, "feed", None)
@@ -656,8 +674,14 @@ class BentoEditorMixin:
             draw(region, focused)
 
         def paint_with_chrome(*, modes: bool = False) -> None:
+            was_screen = bool(getattr(output, "_screen", False))
+            had_prev = getattr(output, "_previous", None) is not None
             paint(modes=modes)
-            self._stamp_chrome()
+            # Pax passes `modes=True` on every `PromptSurface.paint()` (even single-char chat edits!).
+            # Only an alt-screen re-entry (`not was_screen`) or reset (`_previous is None`) wipes the right pane.
+            full_redraw = (not was_screen) or (hasattr(output, "_previous") and not had_prev)
+            self._stamped_this_tick = True
+            self._stamp_chrome(full=full_redraw)
 
         view.draw = draw_below_header
         output._paint = paint_with_chrome
@@ -716,8 +740,17 @@ class BentoEditorMixin:
         self.output.size = self._bento_size
         return True
 
-    def _stamp_chrome(self) -> None:
-        """Restore the takeover's own cells after pax's diff: the title bar, then the drawer's column.
+    def _now_ts(self) -> float:
+        clk = getattr(self, "clock", None)
+        if callable(clk):
+            try:
+                return float(clk())
+            except Exception:  # noqa: BLE001
+                pass
+        return time.monotonic()
+
+    def _stamp_chrome(self, *, full: bool = False) -> None:
+        """Restore the takeover's own cells after pax's diff: the title bar, then changed drawer rows.
 
         The stamps leave the terminal's cursor wherever the last cell was written — the drawer's
         bottom-right corner, blinking there until the next frame — so the caret is saved before
@@ -727,7 +760,11 @@ class BentoEditorMixin:
         stream = getattr(output, "output", None)
         if stream is None or not getattr(output, "_screen", False):
             return  # inline panel: the launch banner already owns the top of the scrollback
-        payload = f"{_SAVE_CURSOR}{self._header_row_payload()}{self._column_payload()}{_RESTORE_CURSOR}"
+        header = self._header_row_payload()
+        column = self._column_payload(full=full)
+        if not header and not column:
+            return
+        payload = f"{_SAVE_CURSOR}{header}{column}{_RESTORE_CURSOR}"
         stream.write(payload)
         stream.flush()
 
@@ -740,20 +777,76 @@ class BentoEditorMixin:
             return ""
         return f"\x1b[?2026h\x1b[1;1H{row}\x1b[0m\x1b[K\x1b[?2026l"
 
-    def _column_payload(self) -> str:
-        """The drawer down the right-hand columns; empty while there is no column to draw."""
+    def _column_payload(self, *, full: bool = False) -> str:
+        """The drawer down the right-hand columns; cached & row-diffed to keep typing lag-free."""
         try:
             width, rows = self._terminal_size()
             if not self._splits():
+                self._drawer_cache_key = None
+                self._drawer_last_lines = []
+                self._drawer_last_left_w = -1
                 return ""  # drawer closed, no title row to sit under, or terminal too narrow
+
+            now = self._now_ts()
+            drawer = self.bento.drawer
+            cache_key = (
+                width,
+                rows,
+                self.bento.active_panel,
+                bool(drawer.visible),
+                round(float(drawer.ratio), 4),
+                bool(self.bento.drawer_focus),
+            )
+            geometry_or_mode_changed = (
+                full
+                or self._drawer_dirty
+                or cache_key != self._drawer_cache_key
+                or not self._drawer_last_lines
+            )
+            anim_due = (
+                now >= self._typing_until
+                and (
+                    self._drawer_rendered_at < 0.0
+                    or (now - self._drawer_rendered_at) >= _DRAWER_ANIM_INTERVAL_S
+                )
+            )
+
+            if not geometry_or_mode_changed and not anim_due:
+                # Chat-only incremental paint or between drawer animation frames: pax only touched
+                # columns 1..left_width, so the right-hand drawer on screen is already up to date!
+                return ""
+
             split = self.bento.split_column(width, rows - 1)
             if split is None:
+                self._drawer_cache_key = None
+                self._drawer_last_lines = []
+                self._drawer_last_left_w = -1
                 return ""
             left_width, lines = split
+            prev_lines = self._drawer_last_lines
+            force_all = (
+                geometry_or_mode_changed
+                or left_width != self._drawer_last_left_w
+                or len(prev_lines) != len(lines)
+            )
+
+            self._drawer_cache_key = cache_key
+            self._drawer_last_lines = list(lines)
+            self._drawer_last_left_w = left_width
+            self._drawer_rendered_at = now
+            self._drawer_dirty = False
         except Exception:  # noqa: BLE001 - a pretty drawer is never worth a broken prompt
             return ""
+
+        changed = [
+            (row, line)
+            for row, line in enumerate(lines)
+            if force_all or prev_lines[row] != line
+        ]
+        if not changed:
+            return ""
         payload = ["\x1b[?2026h"]
-        payload.extend(f"\x1b[{row + 2};{left_width + 1}H{line}\x1b[0m" for row, line in enumerate(lines))
+        payload.extend(f"\x1b[{row + 2};{left_width + 1}H{line}\x1b[0m" for row, line in changed)
         payload.append("\x1b[?2026l")
         return "".join(payload)
 
@@ -772,9 +865,11 @@ class BentoEditorMixin:
         if getattr(self, "_suspended", False):
             return super().tick()
         self._animated_at = self.clock()
+        self._stamped_this_tick = False
         wait = super().tick()
         self._poll_clipboard()
-        self._stamp_chrome()
+        if not self._stamped_this_tick:
+            self._stamp_chrome()
         return min(wait, ANIM_FRAME_S)
 
     def _poll_clipboard(self) -> None:
@@ -840,21 +935,27 @@ class BentoEditorMixin:
             self.bento.drawer.toggle()
             if not self.bento.drawer.visible:
                 self.bento.set_drawer_focus(False)
+            self._drawer_dirty = True
             self.paint()
             return
         if key in (*DRAWER_NARROW_KEYS, *DRAWER_WIDEN_KEYS):
             drawer_key(self.bento.drawer, key)
             save_drawer_ratio(self.bento.drawer.ratio)
+            self._drawer_dirty = True
             self.paint()
             return
         if self.bento.panel_key(key):
             save_active_panel(self.bento.active_panel)
+            self._drawer_dirty = True
             self.paint()
             return
         if self.bento.drawer_focus:
             self.bento.handle_drawer_focus_key(key, data)
+            self._drawer_dirty = True
             self.paint()
             return
+        # Normal chat keystroke: pause background drawer animation briefly so typing feels instant
+        self._typing_until = self._now_ts() + _TYPING_QUIET_WINDOW_S
         if key == "enter":
             draft = self._draft_text().strip()
             if draft:
@@ -891,10 +992,11 @@ def install_tui_takeover(frame: ChatFrame | None = None) -> bool:
     try:
         from pydantic_ai_pax.ui.prompt import terminal as pax_terminal
         from pydantic_ai_pax.ui.prompt.live_prompt import LivePrompt
-    except Exception:  # noqa: BLE001 - Code Puppy's own runtime may be absent
+
+        base = getattr(pax_terminal, "LivePrompt", LivePrompt)
+        if not isinstance(base, type) or issubclass(base, BentoEditorMixin):
+            return False
+        pax_terminal.LivePrompt = bento_editor_class(base)
+        return True
+    except Exception:  # noqa: BLE001 - Code Puppy's own runtime may be absent or refactored
         return False
-    base = getattr(pax_terminal, "LivePrompt", LivePrompt)
-    if issubclass(base, BentoEditorMixin):
-        return False
-    pax_terminal.LivePrompt = bento_editor_class(base)
-    return True
