@@ -631,4 +631,107 @@ def test_human_friendly_guide_cart_comfy_imre_commands_and_tab_completion(tmp_pa
     assert {"bench", "build", "run", "status"}.issubset(set(_complete("/t imre ")))
 
 
+def test_flux_kontext_prompt_tracing_and_bypassed_load_image_handling() -> None:
+    """Regression: walk upstream through FluxGuidance/ReferenceLatent/ConditioningZeroOut & omit mode=4 source LoadImage."""
+    from tanukura_bento.code_puppy.comfyui_bridge import compile_ui_workflow_to_api_prompt
+
+    # Minimal UI graph reproducing Flux Kontext Dev Basic:
+    # - Node 190: active LoadImage (mode=0)
+    # - Node 191: bypassed optional second LoadImage (mode=4, no incoming links)
+    # - Node 146: ImageStitch(image1=190, image2=191)
+    # - Node 6: CLIPTextEncode with default swan demo text
+    # - Node 177: ReferenceLatent(conditioning=6)
+    # - Node 35: FluxGuidance(conditioning=177)
+    # - Node 135: ConditioningZeroOut(conditioning=6)
+    # - Node 31: KSampler(positive=35, negative=135)
+    # - Node 136: SaveImage(images=31)
+    wf = {
+        "nodes": [
+            {"id": 190, "type": "LoadImage", "mode": 0, "inputs": [], "outputs": [{"name": "IMAGE", "links": [1]}], "widgets_values": ["default.jpg"]},
+            {"id": 191, "type": "LoadImage", "mode": 4, "inputs": [], "outputs": [{"name": "IMAGE", "links": [2]}], "widgets_values": ["default.jpg"]},
+            {
+                "id": 146,
+                "type": "ImageStitch",
+                "mode": 0,
+                "inputs": [{"name": "image1", "link": 1}, {"name": "image2", "link": 2}],
+                "outputs": [{"name": "IMAGE", "links": [3]}],
+                "widgets_values": ["right", True, 0, "white"],
+            },
+            {"id": 6, "type": "CLIPTextEncode", "mode": 0, "inputs": [], "outputs": [{"name": "CONDITIONING", "links": [4, 5]}], "widgets_values": ["swan demo prompt"]},
+            {
+                "id": 177,
+                "type": "ReferenceLatent",
+                "mode": 0,
+                "inputs": [{"name": "conditioning", "link": 4}, {"name": "latent", "link": 3}],
+                "outputs": [{"name": "CONDITIONING", "links": [6]}],
+                "widgets_values": [],
+            },
+            {
+                "id": 35,
+                "type": "FluxGuidance",
+                "mode": 0,
+                "inputs": [{"name": "conditioning", "link": 6}],
+                "outputs": [{"name": "CONDITIONING", "links": [7]}],
+                "widgets_values": [2.5],
+            },
+            {
+                "id": 135,
+                "type": "ConditioningZeroOut",
+                "mode": 0,
+                "inputs": [{"name": "conditioning", "link": 5}],
+                "outputs": [{"name": "CONDITIONING", "links": [8]}],
+                "widgets_values": [],
+            },
+            {
+                "id": 31,
+                "type": "KSampler",
+                "mode": 0,
+                "inputs": [{"name": "positive", "link": 7}, {"name": "negative", "link": 8}],
+                "outputs": [{"name": "LATENT", "links": [9]}],
+                "widgets_values": [42, "randomize", 20, 1.0, "euler", "simple", 1.0],
+            },
+            {"id": 136, "type": "SaveImage", "mode": 0, "inputs": [{"name": "images", "link": 9}], "outputs": [], "widgets_values": ["out"]},
+        ],
+        "links": [
+            [1, 190, 0, 146, 0, "IMAGE"],
+            [2, 191, 0, 146, 1, "IMAGE"],
+            [3, 146, 0, 177, 1, "IMAGE"],
+            [4, 6, 0, 177, 0, "CONDITIONING"],
+            [5, 6, 0, 135, 0, "CONDITIONING"],
+            [6, 177, 0, 35, 0, "CONDITIONING"],
+            [7, 35, 0, 31, 0, "CONDITIONING"],
+            [8, 135, 0, 31, 1, "CONDITIONING"],
+            [9, 31, 0, 136, 0, "LATENT"],
+        ],
+    }
+
+    # 1. Single-image edit: bypassed node 191 is omitted, prompt reaches node 6, negative_prompt does NOT clobber node 6!
+    g1, m1 = compile_ui_workflow_to_api_prompt(
+        wf,
+        prompt="Convert this portrait into a linocut woodblock print.",
+        negative_prompt="blurry, ugly",
+        input_image="dumas_bust_512.png",
+    )
+    assert m1["applied_prompt"] == "Convert this portrait into a linocut woodblock print."
+    assert g1["6"]["inputs"]["text"] == "Convert this portrait into a linocut woodblock print."
+    assert "191" not in g1
+    assert "image2" not in g1["146"]["inputs"]
+    assert len(m1["load_image_nodes"]) == 1
+    assert g1["190"]["inputs"]["image"] == "dumas_bust_512.png"
+
+    # 2. Explicit 2-image edit: bypassed node 191 is un-bypassed so ImageStitch gets both images!
+    g2, m2 = compile_ui_workflow_to_api_prompt(
+        wf,
+        prompt="Combine both portraits.",
+        input_image="a.png",
+        input_image_2="b.png",
+    )
+    assert "191" in g2
+    assert g2["190"]["inputs"]["image"] == "a.png"
+    assert g2["191"]["inputs"]["image"] == "b.png"
+    assert g2["146"]["inputs"]["image2"] == ["191", 0]
+    assert len(m2["load_image_nodes"]) == 2
+
+
+
 

@@ -830,15 +830,42 @@ def compile_ui_workflow_to_api_prompt(
             if pkg and pkg.lower() != "comfy-core":
                 node_pkg_map[nid] = pkg
 
-        # Pass through Reroute and bypassed (mode == 4) nodes cleanly
+        # Pass through Reroute and bypassed (mode == 4) nodes cleanly.
+        # Bypassed source nodes with NO incoming links (e.g. Flux Kontext's optional second
+        # LoadImage node 191) are omitted so optional downstream sockets like ImageStitch.image2
+        # stay unwired unless the caller explicitly supplied `input_image_2`.
+        active_load_imgs = sum(
+            1
+            for n in flat_nodes.values()
+            if str(n.get("type") or "") in ("LoadImage", "LoadImageMask")
+            and int(n.get("mode") or 0) == 0
+        )
+        unbypass_extra_img = bool(input_image_2) and active_load_imgs == 1
+        unbypassed_img_count = 0
+
         passthrough: dict[str, tuple[str, int]] = {}
+        omitted_bypassed: set[str] = set()
         for nid, node in list(flat_nodes.items()):
             ntype = str(node.get("type") or "")
-            if ntype == "Reroute" or int(node.get("mode") or 0) == 4:
+            is_bypassed = int(node.get("mode") or 0) == 4
+            if ntype == "Reroute" or is_bypassed:
+                if (
+                    is_bypassed
+                    and ntype in ("LoadImage", "LoadImageMask")
+                    and unbypass_extra_img
+                    and unbypassed_img_count == 0
+                ):
+                    unbypassed_img_count += 1
+                    continue
+                linked_in: tuple[str, int] | None = None
                 for slot_i in range(len(node.get("inputs") or [])):
                     if (nid, slot_i) in input_links:
-                        passthrough[nid] = input_links[(nid, slot_i)]
+                        linked_in = input_links[(nid, slot_i)]
                         break
+                if linked_in is not None:
+                    passthrough[nid] = linked_in
+                elif is_bypassed:
+                    omitted_bypassed.add(nid)
 
         def _resolve_ep(ep: tuple[str, int]) -> tuple[str, int]:
             seen: set[str] = set()
@@ -850,7 +877,7 @@ def compile_ui_workflow_to_api_prompt(
 
         api_graph = {}
         for nid, node in flat_nodes.items():
-            if nid in passthrough:
+            if nid in passthrough or nid in omitted_bypassed:
                 continue
             ctype = str(node.get("type") or "")
             wv = list(node.get("widgets_values") or [])
@@ -871,6 +898,8 @@ def compile_ui_workflow_to_api_prompt(
                     continue
                 if (nid, slot_idx) in input_links:
                     orig_id, orig_slot = _resolve_ep(input_links[(nid, slot_idx)])
+                    if orig_id in omitted_bypassed:
+                        continue
                     inp_name = str(inp_def.get("name") or "")
                     if inp_name:
                         inputs_dict[inp_name] = [orig_id, orig_slot]
@@ -927,14 +956,86 @@ def compile_ui_workflow_to_api_prompt(
             break
 
     # Apply prompt / negative_prompt / input_image / input_audio / input_video / size / steps / cfg / seed / prefix
-    pos_clip_ids: set[str] = set()
-    neg_clip_ids: set[str] = set()
+    # Follow indirect prompt links (e.g. CLIPTextEncode.text -> PrimitiveStringMultiline),
+    # multi-encoder Flux nodes (`CLIPTextEncodeFlux` clip_l + t5xxl), and conditioning wrappers
+    # (`FluxGuidance`, `ReferenceLatent`, `FluxKontextMultiReferenceLatentMethod`,
+    # `InstructPixToPixConditioning`, `InpaintModelConditioning`, `BasicGuider`, `CFGGuider`, etc.).
+    _PROMPT_KEYS = ("text", "prompt", "tags", "caption")
+
+    def _is_prompt_node(node: dict[str, Any] | None) -> bool:
+        if not node:
+            return False
+        ctype = str(node.get("class_type") or "")
+        inps = node.get("inputs") or {}
+        if ctype == "CLIPTextEncodeFlux" and ("clip_l" in inps or "t5xxl" in inps):
+            return True
+        return any(k in inps for k in _PROMPT_KEYS)
+
+    def _trace_prompt_nodes(start_ids: set[str], *, polarity: str) -> set[str]:
+        """Walk upstream through conditioning/guider wrappers to find actual prompt-encoding nodes."""
+        found: set[str] = set()
+        visited: set[str] = set()
+        queue: list[str] = list(start_ids)
+        cond_keys = (
+            ("positive", "conditioning", "conditioning_1", "conditioning_2", "conditioning_to", "conditioning_from", "cond")
+            if polarity == "positive"
+            else ("negative", "conditioning", "conditioning_1", "conditioning_2", "conditioning_to", "conditioning_from", "cond")
+        )
+        while queue:
+            cid = queue.pop(0)
+            if cid in visited:
+                continue
+            visited.add(cid)
+            node = api_graph.get(cid)
+            if not node:
+                continue
+            ctype = str(node.get("class_type") or "")
+            if polarity == "negative" and ctype == "ConditioningZeroOut":
+                # ConditioningZeroOut zeros out the positive prompt — never treat its upstream as negative!
+                continue
+            if _is_prompt_node(node):
+                found.add(cid)
+                continue
+            inps = node.get("inputs") or {}
+            # If a wrapper exposes both positive & negative (e.g. InpaintModelConditioning / InstructPixToPixConditioning),
+            # only follow the matching polarity socket so positive and negative prompts never cross-wire!
+            if "positive" in inps and "negative" in inps:
+                ref = inps.get(polarity)
+                if isinstance(ref, list) and len(ref) == 2:
+                    queue.append(str(ref[0]))
+                continue
+            for ck in cond_keys:
+                ref = inps.get(ck)
+                if isinstance(ref, list) and len(ref) == 2:
+                    queue.append(str(ref[0]))
+        return found
+
+    pos_roots: set[str] = set()
+    neg_roots: set[str] = set()
     for node_api in api_graph.values():
+        ctype = str(node_api.get("class_type") or "")
         inps = node_api.get("inputs") or {}
-        for key, bucket in (("positive", pos_clip_ids), ("negative", neg_clip_ids)):
+        for key, bucket in (("positive", pos_roots), ("negative", neg_roots)):
             ref = inps.get(key)
             if isinstance(ref, list) and len(ref) == 2:
                 bucket.add(str(ref[0]))
+        if ctype == "BasicGuider":
+            ref = inps.get("conditioning")
+            if isinstance(ref, list) and len(ref) == 2:
+                pos_roots.add(str(ref[0]))
+        elif "guider" in inps:
+            ref = inps.get("guider")
+            if isinstance(ref, list) and len(ref) == 2:
+                gnode = api_graph.get(str(ref[0]))
+                if gnode:
+                    ginps = gnode.get("inputs") or {}
+                    for gk, gbucket in (("positive", pos_roots), ("conditioning", pos_roots), ("negative", neg_roots)):
+                        gref = ginps.get(gk)
+                        if isinstance(gref, list) and len(gref) == 2:
+                            gbucket.add(str(gref[0]))
+
+    pos_clip_ids = _trace_prompt_nodes(pos_roots, polarity="positive")
+    neg_clip_ids = _trace_prompt_nodes(neg_roots, polarity="negative") - pos_clip_ids
 
     if not pos_clip_ids:
         clip_nodes = [
@@ -945,17 +1046,59 @@ def compile_ui_workflow_to_api_prompt(
         ]
         if clip_nodes:
             pos_clip_ids.add(clip_nodes[0])
-            if len(clip_nodes) > 1:
+            if len(clip_nodes) > 1 and not neg_clip_ids:
                 neg_clip_ids.add(clip_nodes[1])
-
-    # Follow indirect prompt links (e.g. CLIPTextEncode.text -> PrimitiveStringMultiline) & custom encoders (Qwen/ACE-Step)
-    _PROMPT_KEYS = ("text", "prompt", "tags", "caption")
+        else:
+            # Fallback for non-CLIP prompt-driven nodes (e.g. local `TextGenerateV2` LLM templates or
+            # direct API generator nodes with a `prompt`/`text` widget and no KSampler/CLIPTextEncode).
+            _NON_PROMPT_NODES = {
+                "PreviewAny",
+                "ShowText",
+                "ShowText|pysssss",
+                "MarkdownNote",
+                "Note",
+                "PrimitiveString",
+                "PrimitiveStringMultiline",
+                "SaveText",
+            }
+            direct_prompt_nodes = [
+                nid
+                for nid, n in api_graph.items()
+                if "prompt" in (n.get("inputs") or {})
+                and str(n.get("class_type") or "") not in _NON_PROMPT_NODES
+            ]
+            if not direct_prompt_nodes:
+                direct_prompt_nodes = [
+                    nid
+                    for nid, n in api_graph.items()
+                    if any(k in (n.get("inputs") or {}) for k in ("text", "tags", "caption"))
+                    and str(n.get("class_type") or "") not in _NON_PROMPT_NODES
+                ]
+            if direct_prompt_nodes:
+                pos_clip_ids.add(direct_prompt_nodes[0])
 
     def _set_or_read_text(node_id: str, new_val: str | None) -> str:
         node = api_graph.get(node_id)
         if not node:
             return ""
         inps = node.get("inputs") or {}
+        if str(node.get("class_type") or "") == "CLIPTextEncodeFlux" and ("clip_l" in inps or "t5xxl" in inps):
+            if new_val is not None:
+                for fk in ("clip_l", "t5xxl"):
+                    if fk in inps:
+                        cur = inps[fk]
+                        if isinstance(cur, list) and len(cur) == 2:
+                            src = api_graph.get(str(cur[0]))
+                            if src and "value" in (src.get("inputs") or {}):
+                                src["inputs"]["value"] = new_val
+                                continue
+                        inps[fk] = new_val
+                return new_val
+            for fk in ("t5xxl", "clip_l"):
+                val = inps.get(fk)
+                if isinstance(val, str) and val.strip():
+                    return val
+            return ""
         for pkey in _PROMPT_KEYS:
             if pkey in inps:
                 cur = inps[pkey]
@@ -973,10 +1116,7 @@ def compile_ui_workflow_to_api_prompt(
         return ""
 
     if pos_clip_ids:
-        meta["has_prompt_node"] = any(
-            cid in api_graph and any(k in (api_graph[cid].get("inputs") or {}) for k in _PROMPT_KEYS)
-            for cid in pos_clip_ids
-        )
+        meta["has_prompt_node"] = any(_is_prompt_node(api_graph.get(cid)) for cid in pos_clip_ids)
 
     if prompt is not None and prompt.strip():
         clean_p = prompt.strip()
