@@ -936,6 +936,27 @@ class TanukuraBentoSettingsSource:
         return f"Reset {key}."
 
 
+def _format_cartridge_capability_description(spec: Any, tool_names: Sequence[str] = ()) -> str:
+    """Build an explicit, keyword-rich deferred capability description for a Bento Tool Pack."""
+    parts = [f"{spec.name}: {spec.domain}"]
+    when_to_use = ""
+    with contextlib.suppress(Exception):
+        from tanukura_bento.code_puppy.tool_manifest import TOOL_ENTRIES
+
+        entry = next((t for t in TOOL_ENTRIES if t.id == spec.id), None)
+        if entry is not None:
+            when_to_use = str(entry.when_to_use or "").strip()
+    if when_to_use:
+        parts.append(when_to_use)
+    standards = str(getattr(spec, "standards_summary", "") or "").strip()
+    if standards:
+        parts.append(f"formats/standards: {standards}")
+    names = [str(n).strip() for n in tool_names if str(n).strip()]
+    if names:
+        parts.append(f"tools: {', '.join(names)}")
+    return " — ".join(parts)
+
+
 def _build_cartridge_function_toolset(
     spec: Any,
     *,
@@ -1144,7 +1165,9 @@ def create_pax_plugin_class() -> type[Any]:
                 cap = ts_cls(
                     ft,
                     id=spec.id,
-                    description=f"{spec.name}: {spec.domain}",
+                    description=_format_cartridge_capability_description(
+                        spec, tuple(getattr(ft, "tools", {}).keys())
+                    ),
                     defer_loading=True,
                 )
                 # Expose the deferred tool definitions so capability introspection can read the

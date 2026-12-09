@@ -310,12 +310,39 @@ def explain_cartridge_taxonomy(*, puppy_home: Path | None = None, probe_live: bo
     }
 
 
+def _format_bento_pack_catalog_lines(enabled_map: dict[str, Any]) -> list[str]:
+    """Render a compact, always-on directory of all 9 Bento Tool Packs with triggers & load instructions."""
+    manifest_by_id: dict[str, Any] = {}
+    try:
+        from tanukura_bento.code_puppy.tool_manifest import TOOL_ENTRIES
+
+        manifest_by_id = {entry.id: entry for entry in TOOL_ENTRIES}
+    except Exception:  # noqa: BLE001
+        manifest_by_id = {}
+
+    lines: list[str] = []
+    for spec in CARTRIDGES:
+        is_enabled = bool(enabled_map.get(spec.id, spec.default_enabled))
+        entry = manifest_by_id.get(spec.id)
+        when_to_use = str(getattr(entry, "when_to_use", "") or spec.domain).strip()
+        standards = str(getattr(spec, "standards_summary", "") or "").strip()
+        status_tag = (
+            f"[READY -> `load_capability(id='{spec.id}')`]"
+            if is_enabled
+            else f"[OFF -> `tanukura_bento_loadout(action='enable', target='{spec.id}')`]"
+        )
+        std_part = f" ({standards})" if standards else ""
+        lines.append(f"- `{spec.id}` {status_tag}: {when_to_use}{std_part}")
+    return lines
+
+
 def build_tanukura_agent_guidance(*, puppy_home: Path | None = None, probe_live: bool = True) -> str:
     """Render a compact, always-on dynamic system prompt block for Code Puppy (`TanukuraGuidanceCapability`)."""
     tts = get_tts_console_snapshot(probe_live=probe_live, probe_timeout=0.35)
     cfg = load_config(puppy_home)
     enabled_map = cfg.get("enabled_cartridges", {})
     enabled_packs = [c.id for c in CARTRIDGES if enabled_map.get(c.id, c.default_enabled)]
+    pack_catalog_block = "\n".join(_format_bento_pack_catalog_lines(enabled_map))
 
     seated = tts.get("seated_cartridge")
     comfy = tts.get("comfyui_live") or {}
@@ -359,8 +386,8 @@ def build_tanukura_agent_guidance(*, puppy_home: Path | None = None, probe_live:
         "(cartridge creator).\n"
         "2. **Bento Tool Packs** (`enabled_cartridges` in `tanukura_bento_loadout`): the 9 static MCP/Pax studio "
         "toolsets (`chroma-canon`, `layout-lens`, `sonic-synthesis`, `schema-smith`, `folio-forge`, `mesh-marshal`, "
-        "`cipher-crest`, `vm-vanguard`, `axiom-arbiter`) toggled by presets (`visual`, `minimal`, `full`) solely for "
-        "LLM token budgeting.\n"
+        "`cipher-crest`, `vm-vanguard`, `axiom-arbiter`) loaded on demand via `load_capability` to keep base prompt "
+        "tokens lean while giving instant access to specialized native tools.\n"
         "\n"
         "### Live State Right Now\n"
         f"{seated_line}\n"
@@ -368,7 +395,18 @@ def build_tanukura_agent_guidance(*, puppy_home: Path | None = None, probe_live:
         f"- **Installed TTS Console Cartridges ({len(installed_names)}):** {', '.join(installed_names) or 'none'}\n"
         f"- **Active Bento Tool Packs ({len(enabled_packs)}/{len(CARTRIDGES)}):** {', '.join(enabled_packs) or 'none'}\n"
         "\n"
+        "### Bento Tool Packs (Load at Will)\n"
+        f"{pack_catalog_block}\n"
+        "\n"
         "### Tool Routing Rules\n"
+        "- **ALWAYS prefer Bento Tool Packs over ad-hoc shell/PowerShell/Python scripts:** Whenever a task matches "
+        "any Bento Tool Pack above (e.g., WebP/AVIF/PNG/JPEG/SVG conversion, cropping, resizing, or visual diff via "
+        "`chroma-canon`; HTML/CSS/WCAG/TUI audits via `layout-lens`; audio/MIDI via `sonic-synthesis`; schemas/SQL via "
+        "`schema-smith`; PDF/Office/EPUB via `folio-forge`; 3D/CAD meshes via `mesh-marshal`; hashing/JWT/X.509/SBOM via "
+        "`cipher-crest`; SmolVM/K3s via `vm-vanguard`; Lean 4 proofs via `axiom-arbiter`), **do NOT shell out to GDI+, "
+        "ffmpeg, or hunt for local Python venvs**. Call `load_capability(id='<pack-id>')` immediately for `[READY]` packs "
+        "(or enable `[OFF]` packs via `tanukura_bento_loadout(action='enable', target='<pack-id>')` / `apply_preset` `full`) "
+        "and call their native tools directly.\n"
         "- **Never** tell the user a ComfyUI/Unsloth/Forma/Samurai/Spark cart doesn't exist just because it isn't in the 9 Bento Tool Packs.\n"
         "- To inspect live TTS Console Cartridges, seated ROM, power state, or active ROM Genie Cheat Code: call "
         "`tanukura_bento_loadout(action='tts_status')` (or `action='comfyui_status'` / `action='unsloth_status'` / `action='tts_list'`).\n"

@@ -350,9 +350,14 @@ def test_tts_cartridge_guidance_always_on_capability_and_mcp_control_plane(tmp_p
     assert snap["comfyui_live"]["online"] is True
 
     # 2. Always-on dynamic guidance text distinguishes TTS Console Cartridges vs Bento Tool Packs
+    #    and lists all 9 Bento Tool Packs with load-at-will instructions & format triggers.
     guide_txt = build_tanukura_agent_guidance(puppy_home=tmp_path, probe_live=True)
     assert "TTS Console Cartridges" in guide_txt
     assert "Bento Tool Packs" in guide_txt
+    assert "### Bento Tool Packs (Load at Will)" in guide_txt
+    assert "load_capability(id='chroma-canon')" in guide_txt
+    assert "WebP" in guide_txt
+    assert "tanukura_bento_loadout(action='enable', target='mesh-marshal')" in guide_txt
     assert comfy.cart_id in guide_txt
     assert "comfyui-studio" in guide_txt
 
@@ -362,6 +367,7 @@ def test_tts_cartridge_guidance_always_on_capability_and_mcp_control_plane(tmp_p
     assert len(tax["bento_tool_packs"]) == 9
 
     # 3. Pax plugin registers always-on `tanukura-guidance` capability (defer_loading=False)
+    #    and enriches deferred Bento Tool Pack descriptions with formats/standards + tool names.
     plugin = TanukuraBentoPlugin(host=None)
     caps = plugin.get_capabilities()
     guide_cap = next((c for c in caps if getattr(c, "id", None) == "tanukura-guidance"), None)
@@ -370,6 +376,12 @@ def test_tts_cartridge_guidance_always_on_capability_and_mcp_control_plane(tmp_p
     instr_fn = guide_cap.get_instructions()
     assert callable(instr_fn)
     assert "TTS Console Cartridges" in instr_fn(None)
+    chroma_cap = next((c for c in caps if getattr(c, "id", None) == "chroma-canon"), None)
+    assert chroma_cap is not None
+    chroma_desc = str(getattr(chroma_cap, "description", "") or "")
+    assert "WebP" in chroma_desc
+    assert "image_convert" in chroma_desc
+    assert "image_edit" in chroma_desc
 
     # 4. MCP Control Plane (`tanukura_bento_loadout`) exposes TTS carts in `status`, `tts_status`, `tts_list`, `guidance`
     disp = BentoMCPDispatcher(puppy_home=tmp_path, control_plane_only=True)
