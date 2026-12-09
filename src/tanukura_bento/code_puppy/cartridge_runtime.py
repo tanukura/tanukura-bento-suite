@@ -59,7 +59,10 @@ __all__ = [
     "read_bridge_activity",
     "read_bridge_perf",
     "read_tts_deck_state",
+    "model_deps_for_host_under_placement",
     "refresh_remote_host_models_async",
+    "refresh_remote_host_models_sync",
+    "spark_ssh_host",
     "reset_bridge_perf",
     "resolve_effective_cheat_models",
     "shared_cartridge_library",
@@ -1183,15 +1186,18 @@ def _spark_ssh_host(target_name: str) -> str:
     return _DEFAULT_SPARK_SSH.get(target_name, "")
 
 
+spark_ssh_host = _spark_ssh_host
+
+
 def _probe_remote_host_models_sync(host: str, *, timeout: float = 8.0) -> tuple[bool, frozenset[str], str]:
-    """Run a fast single SSH scan of model weights on a Spark (`~/models`, `~/ComfyUI/models`, `~/ComfyData/models`)."""
+    """Run a fast single SSH scan of model weights on a Spark (`~/easel/ComfyUI/models`, `~/models`, `~/ComfyUI/models`, `~/ComfyData/models`)."""
     ssh_target = _spark_ssh_host(host)
     ssh_bin = shutil.which("ssh")
     if not ssh_target or not ssh_bin:
         return False, frozenset(), "ssh target unconfigured"
     creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     cmd = (
-        "find ~/models ~/ComfyUI/models ~/ComfyData/models ~/.cache/huggingface/hub "
+        "find ~/easel/ComfyUI/models ~/ComfyUI/models ~/ComfyData/models ~/models ~/.cache/huggingface/hub "
         "-maxdepth 5 -type f \\( -name '*.safetensors' -o -name '*.ckpt' -o -name '*.gguf' -o -name '*.pt' -o -name '*.onnx' \\) "
         "2>/dev/null | xargs -r -n1 basename"
     )
@@ -1242,6 +1248,33 @@ def refresh_remote_host_models_async(hosts: tuple[str, ...] = ("spark-a", "spark
                     _HOST_REFRESH_INFLIGHT.discard(host)
 
     threading.Thread(target=_worker, name="tanukura-host-model-audit", daemon=True).start()
+
+
+def refresh_remote_host_models_sync(hosts: tuple[str, ...] = ("spark-a", "spark-b")) -> None:
+    """Synchronously refresh cached Spark model inventories (called off-UI after syncing models to Sparks)."""
+    for host in hosts:
+        if host == "spire-gpu":
+            continue
+        ok, names, note = _probe_remote_host_models_sync(host)
+        with _HOST_CACHE_LOCK:
+            _HOST_MODEL_CACHE[host] = (time.monotonic(), ok, names, note)
+
+
+def _warm_remote_hosts_for_cheat(cheat: CheatCode | None) -> None:
+    """Populate stale/missing remote Spark inventories synchronously (safe on background boot/hotswap threads)."""
+    if cheat is None:
+        return
+    now = time.monotonic()
+    stale: list[str] = []
+    for host in cheat.placement.target_hosts:
+        if host == "spire-gpu":
+            continue
+        with _HOST_CACHE_LOCK:
+            entry = _HOST_MODEL_CACHE.get(host)
+        if entry is None or (now - entry[0]) > _HOST_CACHE_TTL_S:
+            stale.append(host)
+    if stale:
+        refresh_remote_host_models_sync(tuple(stale))
 
 
 _WEIGHT_EXTS: tuple[str, ...] = (".safetensors", ".ckpt", ".gguf", ".pt", ".pth", ".bin", ".onnx")
@@ -1479,19 +1512,19 @@ def _model_dep_matches_inventory(dep_name: str, inventory: set[str] | frozenset[
     return False
 
 
-def _models_for_host_under_placement(
+def model_deps_for_host_under_placement(
     cheat: CheatCode,
     host: str,
     *,
     comfyui_dir: Path | None = None,
-) -> list[str]:
-    """Determine which of `cheat`'s effective model deps belong on `host` according to `cheat.placement`."""
+) -> list[CheatModelDep]:
+    """Determine which of `cheat`'s effective `CheatModelDep` entries belong on `host` according to `cheat.placement`."""
     deps = resolve_effective_cheat_models(cheat, comfyui_dir=comfyui_dir)
     plc = cheat.placement
     if plc.mode in ("local-5060ti", "spark-a", "spark-b", "sparks-tp"):
-        return [m.name for m in deps if m.name]
+        return [m for m in deps if m.name]
 
-    assigned: list[str] = []
+    assigned: list[CheatModelDep] = []
     for dep in deps:
         d = dep.directory.lower()
         if d.startswith("llm"):
@@ -1503,9 +1536,18 @@ def _models_for_host_under_placement(
         else:
             owner = plc.diffusion_host
         if owner == host or (owner == "spark-tp2" and host in ("spark-a", "spark-b")):
-            assigned.append(dep.name)
-    # Fallback: if all models landed on one side, still report empty cleanly for non-owner hosts
+            assigned.append(dep)
     return assigned
+
+
+def _models_for_host_under_placement(
+    cheat: CheatCode,
+    host: str,
+    *,
+    comfyui_dir: Path | None = None,
+) -> list[str]:
+    """Determine which of `cheat`'s effective model deps belong on `host` according to `cheat.placement`."""
+    return [m.name for m in model_deps_for_host_under_placement(cheat, host, comfyui_dir=comfyui_dir)]
 
 
 def _served_models_for_host(spec: CartridgeSpec, host: str) -> tuple[str, ...]:
@@ -1643,7 +1685,7 @@ def audit_cheat_models_across_hosts(
                             host=host,
                             present=0,
                             total=len(needed),
-                            missing=tuple(needed),
+                            missing=(),
                             reachable=True,
                             note="scanning…",
                         )
@@ -2064,6 +2106,7 @@ def boot_cartridge_async(spec: CartridgeSpec, deck: ConsoleDeckState) -> None:
             dead = [(name, note) for name, ok, note in role_checks if not ok]
 
             # 3. Stage the active ROM Genie Cheat Code + multi-host VRAM audit + local API/MCP contract.
+            _warm_remote_hosts_for_cheat(spec.active_cheat)
             staged = stage_active_cheat_code(spec, spec.active_cheat)
             raw_warns = staged.get("warnings")
             deck.host_warnings = tuple(str(w) for w in raw_warns) if isinstance(raw_warns, list) else ()
@@ -2130,6 +2173,7 @@ def hotswap_cheat_code_async(spec: CartridgeSpec, cheat: CheatCode, deck: Consol
                         easel_role = (extras.get("easel_role") or role.role or "").strip().lower()
                         if easel_role == "worker" or "8189" in role.endpoint:
                             _free_comfyui_vram(role.endpoint)
+            _warm_remote_hosts_for_cheat(cheat)
             staged = stage_active_cheat_code(spec, cheat)
             active_spec = spec.with_active_cheat(cheat.code)
             if spec.application not in ("comfyui", "unsloth"):
